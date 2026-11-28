@@ -11,9 +11,6 @@ venv/
 env/
 ENV/
 
-# Streamlit
-.streamlit/secrets.toml
-
 # IDE / editores
 .idea/
 .vscode/
@@ -38,9 +35,18 @@ data/resultados_cluster/*
 docs/respostas-feedback-orientador.md
 docs/respostas-feedback-orientador.txt
 
-# Artefatos do modelo supervisionado (executar src/train_model.py)
-# Ignora as saidas derivadas (tabelas/CSVs/markdown), mas versiona o artefato
-# do modelo treinado e suas metricas (consumidos pelo app via src/predictor.py).
+# Artefatos do modelo supervisionado (gerados por src/train_model.py e pelos
+# scripts de análise). Ignora as saídas derivadas, mas versiona o que o
+# dashboard (app.py) consome: o artefato treinado + métricas + os CSVs/npy de
+# auditoria, SMOTE e SHAP.
 data/modelo/*
 !data/modelo/dcv_modelo.pkl
-!data/modelo/metricas_modelo.json 
+!data/modelo/metricas_modelo.json
+!data/modelo/auditoria_univariada.csv
+!data/modelo/ablacao_leakage.csv
+!data/modelo/sweep_threshold.csv
+!data/modelo/smote_smotenc.csv
+!data/modelo/integridade_sinteticos.csv
+!data/modelo/shap_importancia.csv
+!data/modelo/shap_valores.npy
+!data/modelo/shap_X.npy 

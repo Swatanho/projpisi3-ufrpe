@@ -18,14 +18,16 @@ pip install -r requirements.txt
 
 1. Abrir o repositório contendo os códigos em um terminal
 2. Executar `py src/data_prep.py` (gera `data/tratados/diabetes_processed.parquet`)
-3. Executar `streamlit run app.py` (abre o painel de análises no navegador)
+3. Executar `python app.py` (abre o painel de análises no navegador)
 
 #### Estrutura mínima para execução da limpeza e geração da página de análises
 pandas
 numpy
 scikit-learn
 pyarrow
-streamlit
+dash
+dash-bootstrap-components
+flask
 plotly
  
 #### Modelo de predicao de DCV (reuso no app HeartHealth):  
@@ -38,4 +40,4 @@ pred = PredictorDCV.carregar('dcv_modelo.pkl')
 resultado = pred.prever(dicionario_do_paciente)  # dict com as 20 features do contrato  
 ``` 
 
-3. A aba **"🧪 Simulador de Risco (Modelo)"** do próprio dashboard (`streamlit run app.py`) usa esse modelo no navegador: predição individual com classe de risco e fatores de risco (SHAP)  
+3. A aba **"🧪 Simulador de Risco (Modelo)"** do próprio dashboard (`python app.py`) usa esse modelo no navegador: predição individual com classe de risco e fatores de risco (SHAP)  

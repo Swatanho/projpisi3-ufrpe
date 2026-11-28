@@ -1,0 +1,69 @@
+/* Tema escuro no estilo Streamlit — sobrepõe o tema base DARKLY do Bootstrap. */
+
+body {
+    background-color: #0e1117 !important;
+    color: #fafafa;
+}
+
+/* Cartões de métrica e painéis */
+.card {
+    background-color: #262730 !important;
+    border: none !important;
+    border-radius: 0.5rem;
+}
+
+.card .text-muted,
+.card .small {
+    color: #9aa0a6 !important;
+}
+
+h1, h2, h3, h4, h5, h6 {
+    color: #fafafa;
+}
+
+/* Acento vermelho (botões, links, foco) */
+.btn-primary {
+    background-color: #ff4b4b !important;
+    border-color: #ff4b4b !important;
+}
+
+a {
+    color: #ff4b4b;
+}
+
+/* Abas: destaque sutil da aba ativa */
+.nav-tabs .nav-link {
+    color: #9aa0a6;
+}
+
+.nav-tabs .nav-link.active {
+    color: #ff4b4b !important;
+    background-color: #262730 !important;
+    border-color: #33333d !important;
+}
+
+/* Expander (detalhes/sumário) */
+details {
+    border: 1px solid #33333d;
+    border-radius: 0.5rem;
+    padding: 0.5rem 1rem;
+    margin-bottom: 1rem;
+    background-color: #262730;
+}
+
+summary {
+    cursor: pointer;
+    color: #ff4b4b;
+    font-weight: 600;
+}
+
+/* Alerts (avisos) com fundo translúcido sobre tema escuro */
+.alert-info {
+    background-color: #12333d !important;
+    color: #cfe9f2 !important;
+}
+
+.alert-secondary {
+    background-color: #262730 !important;
+    color: #e0e0e0 !important;
+}
