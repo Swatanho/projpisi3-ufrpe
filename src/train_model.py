@@ -10,8 +10,11 @@ Decisoes de projeto:
 - Features: as 20 variaveis do contrato do app (DSI), a mesma matriz do  
   clustering; exclui o alvo, Diabetes_binary, colunas derivadas e is_outlier.  
 - Desbalanceamento (cerca de 10,3 positivos em cada 100): scale_pos_weight.  
-- Threshold operacional de triagem: maximo recall sujeito a precisao  
-  >= 2x a prevalencia; fallback para F2 se nenhum threshold qualificar.  
+- Threshold operacional: ponto de EQUILIBRIO recall ~= precisao (~0.3), que  
+  troca a postura de "triagem sensivel" (recall 0.87/precisao 0.22 no 0.075,  
+  marcando ~47% da base como risco) por uma postura seletiva (recall ~0.39/  
+  precisao ~0.40, marcando ~10%). Nao altera ROC-AUC/PR-AUC (independentes  
+  de threshold): muda o ponto de operacao, nao a discriminacao.  
 - Split estratificado 80/20 (teste tocado uma unica vez); validacao interna  
   de 10 por cento do treino para early stopping e escolha do threshold.  
 - Baseline interpretavel: regressao logistica com class_weight balanced.  
@@ -57,7 +60,7 @@ FEATURES = [
 ]  
  
 SEED = 42  
-VERSION = '1.1.0'  
+VERSION = '1.2.0'  
 TEST_SIZE = 0.20        # hold-out final, tocado uma unica vez  
 VAL_FRAC = 0.10         # fracao do treino p/ early stopping e threshold  
 CV_FOLDS = 5  
@@ -162,6 +165,29 @@ def escolher_threshold(y_true, prob, piso_precisao):
             melhor_t = float(t)  
             melhor_f2 = f2  
     return melhor_t, 'fallback: F2 maximo (piso de precisao inatingivel)'  
+
+
+def escolher_threshold_balanceado(y_true, prob):
+    '''Ponto de equilibrio recall ~= precisao (threshold ~0.3).
+
+    Varre thresholds e escolhe o que MINIMIZA |recall - precisao|, o ponto em
+    que o modelo deixa de "chutar" demais (marcando quase metade da base como
+    risco, como ocorre no 0.075) e passa a ser seletivo. Empate: maior
+    threshold (mais seletivo). Usa a mesma varredura fina do train_model.
+    '''
+    y = np.asarray(y_true).astype(int)
+    grid = np.round(np.linspace(0.05, 0.50, 226), 3)  # regiao util (0.05..0.50)
+    melhor_t = None
+    melhor_gap = np.inf
+    for t in grid:
+        pred = prob >= t
+        r = recall_score(y, pred, zero_division=0)
+        p = precision_score(y, pred, zero_division=0)
+        gap = abs(r - p)
+        if gap < melhor_gap - 1e-12:
+            melhor_gap = gap
+            melhor_t = float(t)
+    return melhor_t, 'equilibrio recall ~= precisao (postura seletiva)'  
  
  
 def _resumo_cv(cv):  
@@ -213,12 +239,12 @@ def executar():
     calibrador.fit(prob_val, y_val)  
     prob_val_cal = calibrador.predict(prob_val)  
 
-    piso = PISO_PREVALENCIA * float(y_val.mean())  
-    threshold, regra = escolher_threshold(y_val, prob_val_cal, piso)  
-    print('[3/4] Threshold de triagem: {:.2f} ({})'.format(threshold, regra))  
-    print('   piso de precisao adotado: {:.3f}'.format(piso))  
+    piso = PISO_PREVALENCIA * float(y_val.mean())
+    threshold, regra = escolher_threshold_balanceado(y_val, prob_val_cal)
+    print('[3/4] Threshold operacional: {:.3f} ({})'.format(threshold, regra))
+    print('   (referencia: o piso de triagem antigo era {:.3f})'.format(piso))  
  
-    print('[4/4] Validacao cruzada de {} folds (no threshold de triagem)'.format(CV_FOLDS))  
+    print('[4/4] Validacao cruzada de {} folds (no threshold operacional)'.format(CV_FOLDS))  
     cv = []  
     skf = StratifiedKFold(n_splits=CV_FOLDS, shuffle=True, random_state=SEED)  
     for fold, (idx_tr, idx_va) in enumerate(skf.split(X_tr, y_tr), start=1):  
@@ -254,6 +280,15 @@ def executar():
     print('Matriz de confusao   : VN={} FP={} FN={} VP={}'.format(c['vn'], c['fp'], c['fn'], c['vp']))  
  
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)  
+    # Curvas ROC/PR/calibração: persiste os rótulos e as probabilidades do teste
+    # (bruta e calibrada) para o dashboard plotar as curvas sem retreinar.
+    np.savez(
+        OUTPUT_DIR / 'curvas_teste.npz',
+        y_test=y_te.to_numpy(),
+        prob_raw=prob_te,
+        prob_cal=prob_te_cal,
+    )
+
     artefato = {  
         'modelo': modelo,  
         'features': FEATURES,  
@@ -266,7 +301,7 @@ def executar():
     }  
     caminho_pkl = OUTPUT_DIR / 'dcv_modelo.pkl'  
     joblib.dump(artefato, caminho_pkl)  
- 
+
     relatorio = {  
         'versao': VERSION,  
         'seed': SEED,  
@@ -276,6 +311,7 @@ def executar():
         'prevalencia_base': float(y.mean()),  
         'winsor_bmi': winsor_bmi,  
         'threshold': float(threshold),  
+        'threshold_antigo': 0.075,  # ponto de operação anterior (triagem sensível, v1.1.0)
         'regra_threshold': regra,  
         'piso_precisao': float(piso),  
         'melhor_iteracao': int(modelo.best_iteration),  

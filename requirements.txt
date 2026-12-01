@@ -2,7 +2,9 @@ pandas
 numpy
 scikit-learn
 pyarrow
-streamlit
+dash
+dash-bootstrap-components
+flask
 plotly
 kmodes
 matplotlib

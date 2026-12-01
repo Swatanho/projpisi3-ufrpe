@@ -15,7 +15,7 @@ O dicionario do paciente deve conter EXATAMENTE as 20 features do
 contrato (a lista oficial fica disponivel em pred.features).  
  
 Classificacao em faixas heuristicas (o app pode rotular como quiser):  
-- 'alto'    : probabilidade no threshold de triagem ou acima dele;  
+- 'alto'    : probabilidade no threshold operacional ou acima dele;  
 - 'moderado': probabilidade na metade do threshold ou acima dela;  
 - 'baixo'   : abaixo disso.  
 '''  

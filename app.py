@@ -1,20 +1,28 @@
-"""Dashboard HeartHealth — layout e orquestração das abas.
+"""Dashboard HeartHealth (Plotly Dash) — layout e orquestração das abas.
 
-As figuras Plotly ficam em `src/dashboard_comps.py`; este arquivo é
-responsável apenas pelo carregamento dos dados, KPIs e layout geral.
+As figuras Plotly ficam em `src/dashboard_comps.py` (reutilizadas 1:1); este
+arquivo é responsável pelo carregamento dos dados, KPIs e layout geral.
+Equivalente Dash da antiga app Streamlit (`app.py`), com as mesmas cinco abas.
 """
 
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import streamlit as st
+import plotly.io as pio
+import dash_bootstrap_components as dbc
+from dash import Dash, dcc, html, dash_table
+
+# Tema escuro dos gráficos Plotly (acompanha o tema escuro do dashboard).
+pio.templates.default = "plotly_dark"
 
 from src.dashboard_comps import (
     fig_auditoria_ablacao,
     fig_auditoria_sweep,
     fig_auditoria_univariada,
     fig_box_bmi,
+    fig_calibracao,
+    fig_calibracao_comparacao,
     fig_cluster_boxplots,
     fig_cluster_composicao_clinica,
     fig_cluster_cotovelo,
@@ -22,9 +30,13 @@ from src.dashboard_comps import (
     fig_cluster_gradiente,
     fig_cluster_prevalencia,
     fig_cluster_radar,
+    fig_curva_pr,
+    fig_curva_roc,
     fig_dcv_por_idade,
     fig_distribuicao_dcv,
     fig_health_burden,
+    fig_hdbscan_caracterizacao,
+    fig_hdbscan_sweep,
     fig_outliers_discordancia,
     fig_outliers_iforest,
     fig_outliers_lift,
@@ -38,35 +50,33 @@ from src.dashboard_comps import (
     fig_smote_comparacao,
     fig_smote_integridade,
 )
+from src.simulador import render_simulador_layout, register_simulador_callbacks
 
-from src.simulador import render_aba_simulador
-
-# Configuração da página
-st.set_page_config(
-    page_title="HeartHealth - Dashboard de Triagem e Análise",
-    page_icon="❤️",
-    layout="wide",
-)
-
-# Caminho da base tratada
+# Caminhos
 BASE_DIR = Path(__file__).resolve().parent
 DATA_PATH = BASE_DIR / "data" / "tratados" / "diabetes_processed.parquet"
 RESULTADOS_CLUSTER_PATH = BASE_DIR / "data" / "resultados_cluster"
 
+# Ordem das features no contrato == ordem das colunas de shap_valores.npy/shap_X.npy
+FEATURES_ORDEM = [
+    'HighBP', 'HighChol', 'CholCheck', 'BMI', 'Smoker', 'Stroke',
+    'PhysActivity', 'Fruits', 'Veggies', 'HvyAlcoholConsump',
+    'AnyHealthcare', 'NoDocbcCost', 'GenHlth', 'MentHlth', 'PhysHlth',
+    'DiffWalk', 'Sex', 'Age', 'Education', 'Income',
+]
 
-@st.cache_data
+
+# ==============================================================================
+# Carregamento de dados (uma única vez, no startup — substitui @st.cache_data)
+# ==============================================================================
+
 def load_data():
     if not DATA_PATH.exists():
-        st.error(
-            f"Arquivo tratado não encontrado em {DATA_PATH}. Execute primeiro o script 'src/data_prep.py'."
-        )
-        st.stop()
+        return None
     return pd.read_parquet(DATA_PATH)
 
 
-@st.cache_data
 def load_cluster_resultados():
-    """Carrega as saídas do clustering (src/clustering_comparacao.py); None se ausentes."""
     parquet = RESULTADOS_CLUSTER_PATH / "dados_clusterizados.parquet"
     resumo = RESULTADOS_CLUSTER_PATH / "resumo_clusters.csv"
     metricas = RESULTADOS_CLUSTER_PATH / "metricas_k.csv"
@@ -78,30 +88,29 @@ def load_cluster_resultados():
         "resumo": pd.read_csv(resumo),
         "metricas": pd.read_csv(metricas),
     }
-    if comparacao.exists():
-        dados["comparacao"] = pd.read_csv(comparacao)
-    else:
-        dados["comparacao"] = None
+    dados["comparacao"] = pd.read_csv(comparacao) if comparacao.exists() else None
     return dados
 
 
-@st.cache_data
 def load_outlier_flags():
-    """Carrega as flags da comparação IF × HDBSCAN (src/outliers_hdbscan.py).
-
-    Retorna um DataFrame alinhado por posição com a base tratada, com as
-    colunas `if_20cols`, `hdbscan`, `hdbscan_avaliado` e `glosh`; None se
-    o arquivo ainda não foi gerado.
-    """
     flags_path = BASE_DIR / "data" / "outliers" / "flags_outliers.parquet"
     if not flags_path.exists():
         return None
     return pd.read_parquet(flags_path)
 
 
-@st.cache_data
+def load_hdbscan_ruido():
+    base = BASE_DIR / "data" / "outliers"
+    paths = {
+        "carac": base / "hdbscan_caracterizacao.csv",
+        "sweep": base / "hdbscan_sweep.csv",
+    }
+    if not all(p.exists() for p in paths.values()):
+        return None
+    return {chave: pd.read_csv(p) for chave, p in paths.items()}
+
+
 def load_auditoria():
-    """Carrega as saídas da auditoria de vazamento/balanceamento (src/auditoria_modelo.py)."""
     base = BASE_DIR / "data" / "modelo"
     paths = {
         "univ": base / "auditoria_univariada.csv",
@@ -113,9 +122,18 @@ def load_auditoria():
     return {chave: pd.read_csv(p) for chave, p in paths.items()}
 
 
-@st.cache_data
+def load_modelo_metricas():
+    """Métricas/teste do artefato (metricas_modelo.json), p/ threshold e KPIs."""
+    import json
+
+    caminho = BASE_DIR / "data" / "modelo" / "metricas_modelo.json"
+    if not caminho.exists():
+        return None
+    with open(caminho, encoding="utf-8") as f:
+        return json.load(f)
+
+
 def load_reducao():
-    """Carrega as saídas da redução de dimensionalidade (src/reducao_dimensionalidade.py)."""
     base = BASE_DIR / "data" / "reducao"
     paths = {
         "pca": base / "pca_explicada.csv",
@@ -133,9 +151,7 @@ def load_reducao():
     }
 
 
-@st.cache_data
 def load_smote():
-    """Carrega as saídas da comparação SMOTE × SMOTENC (src/smote_smotenc.py)."""
     base = BASE_DIR / "data" / "modelo"
     paths = {
         "resultados": base / "smote_smotenc.csv",
@@ -146,21 +162,7 @@ def load_smote():
     return {chave: pd.read_csv(p) for chave, p in paths.items()}
 
 
-# Ordem das features no contrato == ordem das colunas de shap_valores.npy/shap_X.npy
-FEATURES_ORDEM = [
-    'HighBP', 'HighChol', 'CholCheck', 'BMI', 'Smoker', 'Stroke',
-    'PhysActivity', 'Fruits', 'Veggies', 'HvyAlcoholConsump',
-    'AnyHealthcare', 'NoDocbcCost', 'GenHlth', 'MentHlth', 'PhysHlth',
-    'DiffWalk', 'Sex', 'Age', 'Education', 'Income',
-]
-
-
-@st.cache_data
 def load_shap():
-    """Carrega as saídas do SHAP global (src/shap_explain_pisi3.py).
-
-    Reordena as colunas de shap_valores/shap_X para a ordem de importância.
-    """
     base = BASE_DIR / "data" / "modelo"
     paths = {
         "importancia": base / "shap_importancia.csv",
@@ -182,66 +184,110 @@ def load_shap():
     }
 
 
-# Carregar dados
+def load_curvas():
+    """Rótulos e probabilidades do teste (bruta + calibrada) p/ as curvas ROC/PR/cal."""
+    caminho = BASE_DIR / "data" / "modelo" / "curvas_teste.npz"
+    if not caminho.exists():
+        return None
+    dados = np.load(caminho)
+    return {
+        "y_test": dados["y_test"],
+        "prob_raw": dados["prob_raw"],
+        "prob_cal": dados["prob_cal"],
+    }
+
+
+# Carregamento no startup
 df = load_data()
+cluster = load_cluster_resultados()
+outlier_flags = load_outlier_flags()
+hdbscan_ruido = load_hdbscan_ruido()
+auditoria = load_auditoria()
+modelo_metricas = load_modelo_metricas()
+reducao = load_reducao()
+smote = load_smote()
+shap_data = load_shap()
+curvas = load_curvas()
 
-# Cabeçalho Principal
-st.title("❤️ HeartHealth — Painel de Análise Exploratória e Triagem")
-st.markdown(
-    "Ferramenta de análise epidemiológica e suporte à triagem de risco clínico cardiovascular."
-)
-
-# Abas do Dashboard — radio horizontal: a seleção persiste entre reruns
-# (st.tabs sempre volta para a primeira aba após qualquer interação).
-ABAS = [
-    "📊 Visão Geral & Epidemiologia",
-    "🔍 Outliers & Qualidade dos Dados",
-    "🩺 Fatores Clínicos & Triagem",
-    "🧩 Segmentação por Clusters",
-    "🧪 Simulador de Risco (Modelo)",
-]
-aba = st.radio("Navegação", ABAS, horizontal=True, label_visibility="collapsed")
 
 # ==============================================================================
-# ABA 1: VISÃO GERAL & EPIDEMIOLOGIA
+# Helpers de layout
 # ==============================================================================
-if aba == ABAS[0]:
-    st.header("Panorama Geral da Base de Dados")
 
-    # KPIs principais
-    col1, col2, col3, col4 = st.columns(4)
-    total_pacientes = len(df)
-    casos_dcv = df["HeartDiseaseorAttack"].sum()
-    pct_dcv = (casos_dcv / total_pacientes) * 100
-    imc_medio = df["BMI"].mean()
+def _card(label: str, value) -> dbc.Card:
+    """Cartão de métrica (equivalente a st.metric)."""
+    return dbc.Card(
+        dbc.CardBody(
+            [
+                html.Div(label, className="text-muted small"),
+                html.H4(value, className="mb-0"),
+            ]
+        ),
+        className="h-100 mb-2",
+    )
 
-    col1.metric("Total de Pacientes", f"{total_pacientes:,}")
-    col2.metric("Casos de Doença Cardíaca", f"{casos_dcv:,}")
-    col3.metric("Prevalência de DCV", f"{pct_dcv:.2f}%")
-    col4.metric("IMC Médio (Tratado)", f"{imc_medio:.1f}")
 
-    st.markdown("---")
+def _info(msg: str) -> dbc.Alert:
+    """Aviso de artefato ausente (equivalente a st.info)."""
+    return dbc.Alert(msg, color="info")
 
-    # Gráficos de Distribuição
-    g_col1, g_col2 = st.columns(2)
 
-    with g_col1:
-        st.subheader("Distribuição do Desfecho (DCV)")
-        st.plotly_chart(fig_distribuicao_dcv(df), use_container_width=True)
+def _caption(msg) -> html.P:
+    """Texto auxiliar em cinza (equivalente a st.caption)."""
+    return html.P(msg, className="text-muted small")
 
-    with g_col2:
-        st.subheader("DCV por Faixa Etária")
-        st.plotly_chart(fig_dcv_por_idade(df), use_container_width=True)
 
-    # --- Redução de dimensionalidade (PCA + UMAP) ---------------------------
-    st.markdown("---")
-    st.subheader("Redução de Dimensionalidade (PCA + UMAP)")
+def _graph(figure, **kwargs):
+    """Gráfico Plotly (equivalente a st.plotly_chart)."""
+    return dcc.Graph(figure=figure, config={"displayModeBar": False}, **kwargs)
 
-    reducao = load_reducao()
+
+def _two_cols(left, right):
+    """Linha com dois gráficos lado a lado."""
+    return dbc.Row([dbc.Col(left), dbc.Col(right)], className="mb-2")
+
+
+# ==============================================================================
+# Aba 1: Visão Geral & Epidemiologia
+# ==============================================================================
+
+def tab_visao_geral():
+    blocos = [html.H4("Panorama Geral da Base de Dados")]
+
+    total = len(df)
+    casos = int(df["HeartDiseaseorAttack"].sum())
+    pct = (casos / total) * 100
+    imc = df["BMI"].mean()
+
+    blocos.append(
+        dbc.Row(
+            [
+                dbc.Col(_card("Total de Pacientes", f"{total:,}")),
+                dbc.Col(_card("Casos de Doença Cardíaca", f"{casos:,}")),
+                dbc.Col(_card("Prevalência de DCV", f"{pct:.2f}%")),
+                dbc.Col(_card("IMC Médio (Tratado)", f"{imc:.1f}")),
+            ],
+            className="mb-3",
+        )
+    )
+
+    blocos.append(
+        _two_cols(
+            [_card_title("Distribuição do Desfecho (DCV)"), _graph(fig_distribuicao_dcv(df))],
+            [_card_title("DCV por Faixa Etária"), _graph(fig_dcv_por_idade(df))],
+        )
+    )
+
+    # Redução de dimensionalidade (PCA + UMAP)
+    blocos.append(html.Hr())
+    blocos.append(html.H5("Redução de Dimensionalidade (PCA + UMAP)"))
+
     if reducao is None:
-        st.info(
-            "Resultados de redução de dimensionalidade não encontrados em "
-            "`data/reducao/`. Execute o script `src/reducao_dimensionalidade.py`."
+        blocos.append(
+            _info(
+                "Resultados de redução de dimensionalidade não encontrados em "
+                "`data/reducao/`. Execute o script `src/reducao_dimensionalidade.py`."
+            )
         )
     else:
         pca = reducao["pca"]
@@ -255,192 +301,366 @@ if aba == ABAS[0]:
             comparacao["config"].str.startswith("PCA"), "roc_auc"
         ].max()
 
-        r1, r2, r3 = st.columns(3)
-        r1.metric("Componentes p/ 90% da variância", k90)
-        r2.metric("ROC-AUC (20 features)", f"{roc_full:.3f}")
-        r3.metric("ROC-AUC (PCA reduzido)", f"{roc_pca:.3f}")
-
-        st.plotly_chart(fig_reducao_scree(pca), use_container_width=True)
-
-        p1, p2 = st.columns(2)
-        with p1:
-            st.plotly_chart(
-                fig_reducao_projecao(
-                    proj_pca, "PC1", "PC2", "HeartDiseaseorAttack",
-                    "PCA 2D — colorido por DCV",
-                ),
-                use_container_width=True,
+        blocos.append(
+            dbc.Row(
+                [
+                    dbc.Col(_card("Componentes p/ 90% da variância", k90)),
+                    dbc.Col(_card("ROC-AUC (20 features)", f"{roc_full:.3f}")),
+                    dbc.Col(_card("ROC-AUC (PCA reduzido)", f"{roc_pca:.3f}")),
+                ],
+                className="mb-3",
             )
-        with p2:
-            st.plotly_chart(
-                fig_reducao_projecao(
-                    proj_umap, "UMAP1", "UMAP2", "HeartDiseaseorAttack",
-                    "UMAP 2D — colorido por DCV",
+        )
+
+        blocos.append(_graph(fig_reducao_scree(pca)))
+
+        blocos.append(
+            _two_cols(
+                _graph(
+                    fig_reducao_projecao(
+                        proj_pca, "PC1", "PC2", "HeartDiseaseorAttack",
+                        "PCA 2D — colorido por DCV",
+                    )
                 ),
-                use_container_width=True,
+                _graph(
+                    fig_reducao_projecao(
+                        proj_umap, "UMAP1", "UMAP2", "HeartDiseaseorAttack",
+                        "UMAP 2D — colorido por DCV",
+                    )
+                ),
             )
+        )
 
         if "hdbscan_ruido" in proj_umap.columns:
-            st.plotly_chart(
-                fig_reducao_projecao(
-                    proj_umap, "UMAP1", "UMAP2", "hdbscan_ruido",
-                    "UMAP 2D — colorido por ruído do HDBSCAN",
-                ),
-                use_container_width=True,
+            blocos.append(
+                _graph(
+                    fig_reducao_projecao(
+                        proj_umap, "UMAP1", "UMAP2", "hdbscan_ruido",
+                        "UMAP 2D — colorido por ruído do HDBSCAN",
+                    )
+                )
             )
 
-        st.plotly_chart(fig_reducao_comparacao(comparacao), use_container_width=True)
-        st.caption(
-            "A redução serve para visualização e entendimento da estrutura, não "
-            "para ganho preditivo: o modelo com as 20 features originais iguala "
-            "ou supera os componentes principais."
+        blocos.append(
+            _graph(fig_reducao_comparacao(comparacao, prev_base=df["HeartDiseaseorAttack"].mean()))
+        )
+        blocos.append(
+            _caption(
+                "A redução serve para visualização e entendimento da estrutura, não "
+                "para ganho preditivo: o modelo com as 20 features originais iguala "
+                "ou supera os componentes principais."
+            )
         )
 
+    return blocos
+
+
+def _card_title(titulo: str) -> html.H6:
+    return html.H6(titulo, className="text-secondary")
+
+
 # ==============================================================================
-# ABA 2: OUTLIERS & QUALIDADE DOS DADOS
+# Aba 2: Outliers & Qualidade dos Dados
 # ==============================================================================
-if aba == ABAS[1]:
-    st.header("Diagnóstico do Tratamento de Dados e Outliers")
 
-    o_col1, o_col2 = st.columns(2)
+def tab_outliers():
+    blocos = [html.H4("Diagnóstico do Tratamento de Dados e Outliers")]
 
-    with o_col1:
-        st.subheader("Distribuição do IMC (BMI) Pós-Winsorização")
-        st.plotly_chart(fig_box_bmi(df), use_container_width=True)
+    outlier_count = int(df["is_outlier"].sum())
+    pct_outlier = outlier_count / len(df) * 100
 
-    with o_col2:
-        st.subheader("Outliers Multivariados (Isolation Forest)")
-        outliers_count = df["is_outlier"].sum()
-        st.write(
-            f"**Total de registros sinalizados como anomalia:** {outliers_count:,} ({outliers_count/len(df)*100:.2f}%)"
-        )
-        st.plotly_chart(fig_outliers_iforest(df), use_container_width=True)
+    col_esq = [
+        _card_title("Distribuição do IMC (BMI) Pós-Winsorização"),
+        _graph(fig_box_bmi(df)),
+    ]
+    col_dir = [
+        _card_title("Outliers Multivariados (Isolation Forest)"),
+        html.P(
+            f"**Total de registros sinalizados como anomalia:** "
+            f"{outlier_count:,} ({pct_outlier:.2f}%)"
+        ),
+        _graph(fig_outliers_iforest(df)),
+    ]
+    blocos.append(_two_cols(col_esq, col_dir))
 
-    # --- Comparação Isolation Forest × HDBSCAN -------------------------------
-    st.markdown("---")
-    st.subheader("Comparação: Isolation Forest × HDBSCAN")
+    # Comparação Isolation Forest × HDBSCAN
+    blocos.append(html.Hr())
+    blocos.append(html.H5("Comparação: Isolation Forest × HDBSCAN"))
 
-    flags = load_outlier_flags()
-    if flags is None or len(flags) != len(df):
-        st.info(
-            "Resultados da comparação HDBSCAN não encontrados em "
-            "`data/outliers/flags_outliers.parquet`. Execute o script "
-            "`src/outliers_hdbscan.py` para gerar esta seção."
+    if outlier_flags is None or len(outlier_flags) != len(df):
+        blocos.append(
+            _info(
+                "Resultados da comparação HDBSCAN não encontrados em "
+                "`data/outliers/flags_outliers.parquet`. Execute o script "
+                "`src/outliers_hdbscan.py` para gerar esta seção."
+            )
         )
     else:
         df_comp = df.reset_index(drop=True).copy()
-        df_comp["hdbscan"] = flags["hdbscan"].to_numpy()
-        df_comp["hdbscan_avaliado"] = flags["hdbscan_avaliado"].to_numpy()
+        df_comp["hdbscan"] = outlier_flags["hdbscan"].to_numpy()
+        df_comp["hdbscan_avaliado"] = outlier_flags["hdbscan_avaliado"].to_numpy()
         subs = df_comp[df_comp["hdbscan_avaliado"]]
 
         prev_base = df_comp["HeartDiseaseorAttack"].mean()
         n_if = int(df_comp["is_outlier"].sum())
         n_hdb = int(subs["hdbscan"].sum())
         lift_if = (
-            df_comp.loc[df_comp["is_outlier"], "HeartDiseaseorAttack"].mean()
-            / prev_base
+            df_comp.loc[df_comp["is_outlier"], "HeartDiseaseorAttack"].mean() / prev_base
         )
         lift_hdb = (
             subs.loc[subs["hdbscan"], "HeartDiseaseorAttack"].mean() / prev_base
         )
 
-        k1, k2, k3, k4 = st.columns(4)
-        k1.metric("Outliers (Isolation Forest)", f"{n_if:,}")
-        k2.metric("Ruído (HDBSCAN)", f"{n_hdb:,}")
-        k3.metric("Lift IF", f"{lift_if:.2f}x")
-        k4.metric("Lift HDBSCAN", f"{lift_hdb:.2f}x")
-        st.caption(
-            "O HDBSCAN foi avaliado numa subamostra estratificada de 50 mil "
-            "registros (rótulo -1 = ruído); o Isolation Forest cobre a base completa."
+        blocos.append(
+            dbc.Row(
+                [
+                    dbc.Col(_card("Outliers (Isolation Forest)", f"{n_if:,}")),
+                    dbc.Col(_card("Ruído (HDBSCAN)", f"{n_hdb:,}")),
+                    dbc.Col(_card("Lift IF", f"{lift_if:.2f}x")),
+                    dbc.Col(_card("Lift HDBSCAN", f"{lift_hdb:.2f}x")),
+                ],
+                className="mb-3",
+            )
+        )
+        blocos.append(
+            _caption(
+                "O HDBSCAN foi avaliado numa subamostra estratificada de 50 mil "
+                "registros (rótulo -1 = ruído); o Isolation Forest cobre a base completa."
+            )
         )
 
-        c1, c2 = st.columns(2)
-        with c1:
-            st.plotly_chart(
-                fig_outliers_scatter_comparacao(
-                    df_comp, "is_outlier", "Isolation Forest — IMC × Dias de Saúde Física"
+        blocos.append(
+            _two_cols(
+                _graph(
+                    fig_outliers_scatter_comparacao(
+                        df_comp, "is_outlier",
+                        "Isolation Forest — IMC × Dias de Saúde Física",
+                    )
                 ),
-                use_container_width=True,
-            )
-        with c2:
-            st.plotly_chart(
-                fig_outliers_scatter_comparacao(
-                    subs, "hdbscan", "HDBSCAN (ruído) — IMC × Dias de Saúde Física"
+                _graph(
+                    fig_outliers_scatter_comparacao(
+                        subs, "hdbscan",
+                        "HDBSCAN (ruído) — IMC × Dias de Saúde Física",
+                    )
                 ),
-                use_container_width=True,
             )
+        )
 
-        st.plotly_chart(fig_outliers_discordancia(subs), use_container_width=True)
-        st.plotly_chart(fig_outliers_lift(df_comp), use_container_width=True)
+        blocos.append(_graph(fig_outliers_discordancia(subs)))
+        blocos.append(_graph(fig_outliers_lift(df_comp)))
+
+    # Análise do ruído do HDBSCAN (o que é marcado + ajuste de parâmetros)
+    blocos.append(html.Hr())
+    blocos.append(html.H5("O que o HDBSCAN identifica como ruído + ajuste de parâmetros"))
+
+    if hdbscan_ruido is None:
+        blocos.append(
+            _info(
+                "Resultados da análise do ruído do HDBSCAN não encontrados em "
+                "`data/outliers/`. Execute o script `src/hdbscan_analise_ruido.py` "
+                "para gerar esta seção."
+            )
+        )
+    else:
+        carac = hdbscan_ruido["carac"]
+        sweep = hdbscan_ruido["sweep"]
+
+        # Top features que empurram para o ruído (maior razão)
+        top = carac.dropna(subset=["razao"]).sort_values("razao", ascending=False)
+        n_ruido_pct = sweep.loc[
+            (sweep["min_cluster_size"] == 50)
+            & (sweep["min_samples"] == 5)
+            & (sweep["cluster_selection_method"] == "eom"),
+            "frac_ruido",
+        ]
+        frac_baseline = float(n_ruido_pct.iloc[0]) if len(n_ruido_pct) else float("nan")
+
+        blocos.append(
+            _caption(
+                "O rótulo -1 do HDBSCAN marca pontos em regiões de **baixa densidade** "
+                "no espaço das 20 features — combinações raras, não necessariamente "
+                "risco clínico. Por isso o lift (~1,6x) é menor que o do Isolation "
+                "Forest (2,85x)."
+            )
+        )
+        blocos.append(
+            dbc.Row(
+                [
+                    dbc.Col(
+                        _card(
+                            "Fração de ruído (config. atual)",
+                            f"{frac_baseline * 100:.1f}%",
+                        )
+                    ),
+                    dbc.Col(
+                        _card(
+                            "Feature que mais empurra ao ruído",
+                            f"{top.iloc[0]['feature']}",
+                        )
+                    ),
+                    dbc.Col(
+                        _card(
+                            "Razão dessa feature (ruído/inlier)",
+                            f"{top.iloc[0]['razao']:.1f}x",
+                        )
+                    ),
+                ],
+                className="mb-3",
+            )
+        )
+        blocos.append(_graph(fig_hdbscan_caracterizacao(carac)))
+        blocos.append(_graph(fig_hdbscan_sweep(sweep)))
+        blocos.append(
+            _caption(
+                "Ajustar `min_cluster_size` muda o **tamanho** do ruído (menor = mais "
+                "clusters, menos ruído), mas o lift fica estável — o ruído continua "
+                "sendo 'periferia de baixa densidade', não risco concentrado. O "
+                "HDBSCAN segue como verificação complementar ao Isolation Forest."
+            )
+        )
+
+    return blocos
+
 
 # ==============================================================================
-# ABA 3: FATORES CLÍNICOS & TRIAGEM
+# Aba 3: Fatores Clínicos & Triagem
 # ==============================================================================
-if aba == ABAS[2]:
-    st.header("Análise de Fatores Clínicos de Risco")
 
-    c_col1, c_col2 = st.columns(2)
+def tab_clinicos():
+    blocos = [html.H4("Análise de Fatores Clínicos de Risco")]
 
-    with c_col1:
-        st.subheader("Prevalência de DCV por Índice de Comorbidades")
-        st.plotly_chart(fig_prevalencia_comorbidade(df), use_container_width=True)
+    blocos.append(
+        _two_cols(
+            [
+                _card_title("Prevalência de DCV por Índice de Comorbidades"),
+                _graph(fig_prevalencia_comorbidade(df)),
+            ],
+            [
+                _card_title("Carga de Saúde Comprometida"),
+                _graph(fig_health_burden(df)),
+            ],
+        )
+    )
 
-    with c_col2:
-        st.subheader("Carga de Saúde Comprometida")
-        st.plotly_chart(fig_health_burden(df), use_container_width=True)
+    # Auditoria do modelo
+    blocos.append(html.Hr())
+    blocos.append(html.H5("Auditoria do Modelo (vazamento, balanceamento, threshold)"))
 
-    # --- Auditoria do modelo (vazamento, balanceamento, threshold) ---------
-    st.markdown("---")
-    st.subheader("Auditoria do Modelo de Triagem (vazamento, balanceamento, threshold)")
-
-    auditoria = load_auditoria()
     if auditoria is None:
-        st.info(
-            "Resultados da auditoria não encontrados em `data/modelo/`. Execute "
-            "o script `src/auditoria_modelo.py` para gerar esta seção."
+        blocos.append(
+            _info(
+                "Resultados da auditoria não encontrados em `data/modelo/`. Execute "
+                "o script `src/auditoria_modelo.py` para gerar esta seção."
+            )
         )
     else:
         univ = auditoria["univ"]
         ablacao = auditoria["ablacao"]
         sweep = auditoria["sweep"]
 
-        # Destaques (leitura automática dos arquivos)
         top_univ = univ.sort_values("auc_discriminante", ascending=False).iloc[0]
         roc_completo = ablacao.loc[
             ablacao["config"].str.startswith("completo"), "roc_auc"
         ].iloc[0]
         t_050 = sweep.loc[(sweep["threshold"] - 0.5).abs().idxmin()]
 
-        a1, a2, a3, a4 = st.columns(4)
-        a1.metric("ROC-AUC (teste)", f"{roc_completo:.3f}")
-        a2.metric("Recall @0.5", f"{t_050['recall']:.2f}")
-        a3.metric("Precisão @0.5", f"{t_050['precisao']:.2f}")
-        a4.metric("Feature mais discriminante", f"{top_univ['feature']} ({top_univ['auc_discriminante']:.2f})")
+        # Ponto de operação atual (threshold de equilíbrio ~0.276), lido do
+        # artefato; fallback para @0.5 se o json não estiver disponível.
+        if modelo_metricas is not None:
+            teste = modelo_metricas.get("xgb_teste", {})
+            thr = modelo_metricas.get("threshold", 0.276)
+            thr_antigo = modelo_metricas.get("threshold_antigo", 0.075)
+            rec_atual = teste.get("recall", t_050["recall"])
+            pre_atual = teste.get("precisao", t_050["precisao"])
+            roc_atual = teste.get("roc_auc", roc_completo)
+            pr_atual = teste.get("pr_auc", None)
+        else:
+            thr = 0.276
+            thr_antigo = 0.075
+            rec_atual = t_050["recall"]
+            pre_atual = t_050["precisao"]
+            roc_atual = roc_completo
+            pr_atual = None
 
-        st.caption(
-            "Nenhuma feature isolada atinge o limiar de vazamento (AUC 0.85); "
-            "a ablação mostra que o modelo não depende indevidamente de uma "
-            "variável só; e o gap recall × precisão decorre do desbalanceamento "
-            "(~10%) + threshold de triagem sensível."
+        blocos.append(
+            dbc.Row(
+                [
+                    dbc.Col(_card("ROC-AUC (teste)", f"{roc_atual:.3f}")),
+                    dbc.Col(_card("PR-AUC (teste)", f"{pr_atual:.3f}" if pr_atual is not None else "—")),
+                    dbc.Col(_card(f"Recall @ {thr:.3f}", f"{rec_atual:.2f}")),
+                    dbc.Col(_card(f"Precisão @ {thr:.3f}", f"{pre_atual:.2f}")),
+                ],
+                className="mb-3",
+            )
         )
 
-        a_col1, a_col2 = st.columns(2)
-        with a_col1:
-            st.plotly_chart(fig_auditoria_sweep(sweep), use_container_width=True)
-        with a_col2:
-            st.plotly_chart(fig_auditoria_univariada(univ), use_container_width=True)
+        blocos.append(
+            _caption(
+                "Nenhuma feature isolada atinge o limiar de vazamento (AUC 0.85); "
+                "a ablação mostra que o modelo não depende indevidamente de uma "
+                f"variável só. O threshold operacional foi movido de {thr_antigo:.3f} "
+                "(triagem sensível, marcando quase metade da base) para "
+                f"~{thr:.3f} (equilíbrio recall ≈ precisão: {rec_atual:.2f}/"
+                f"{pre_atual:.2f}, marcando ~10%) — o modelo deixa de 'chutar' "
+                "quase metade da base como risco."
+            )
+        )
 
-        st.plotly_chart(fig_auditoria_ablacao(ablacao), use_container_width=True)
+        blocos.append(
+            _two_cols(
+                _graph(fig_auditoria_sweep(sweep, threshold=thr, threshold_antigo=thr_antigo)),
+                _graph(fig_auditoria_univariada(univ)),
+            )
+        )
+        blocos.append(
+            _graph(fig_auditoria_ablacao(ablacao, prev_base=df["HeartDiseaseorAttack"].mean()))
+        )
 
-    # --- SMOTE × SMOTENC (estratégia de balanceamento) -----------------------
-    st.markdown("---")
-    st.subheader("SMOTE × SMOTENC (estratégia de balanceamento)")
+        # Curvas ROC / PR / calibração (artefato data/modelo/curvas_teste.npz)
+        blocos.append(html.H5("Curvas do Modelo (ROC, PR e Calibração)"))
+        if curvas is None:
+            blocos.append(
+                _info(
+                    "Curvas não encontradas em `data/modelo/curvas_teste.npz`. "
+                    "Execute novamente `src/train_model.py` (versão >= 1.2.0) para "
+                    "persistir as probabilidades do teste e gerar esta seção."
+                )
+            )
+        else:
+            prev_base = df["HeartDiseaseorAttack"].mean()
+            blocos.append(
+                _two_cols(
+                    _graph(fig_curva_roc(curvas["y_test"], curvas["prob_cal"])),
+                    _graph(fig_curva_pr(curvas["y_test"], curvas["prob_cal"], prev_base=prev_base)),
+                )
+            )
+            blocos.append(_graph(fig_calibracao(curvas["y_test"], curvas["prob_cal"])))
+            # TODO(remover em breve): comparação antes × depois da recalibração.
+            blocos.append(
+                _graph(
+                    fig_calibracao_comparacao(
+                        curvas["y_test"], curvas["prob_raw"], curvas["prob_cal"]
+                    )
+                )
+            )
+            blocos.append(
+                _caption(
+                    "As curvas usam a probabilidade CALIBRADA (pós-recalibração "
+                    "isotônica). O reliability diagram mostra a diagonal (calibração "
+                    "perfeita) — quanto mais próximo dela, mais fiel é o '% de risco'."
+                )
+            )
 
-    smote = load_smote()
+    # SMOTE × SMOTENC
+    blocos.append(html.Hr())
+    blocos.append(html.H5("SMOTE × SMOTENC (estratégia de balanceamento)"))
+
     if smote is None:
-        st.info(
-            "Resultados da comparação SMOTE × SMOTENC não encontrados em "
-            "`data/modelo/`. Execute o script `src/smote_smotenc.py`."
+        blocos.append(
+            _info(
+                "Resultados da comparação SMOTE × SMOTENC não encontrados em "
+                "`data/modelo/`. Execute o script `src/smote_smotenc.py`."
+            )
         )
     else:
         resultados = smote["resultados"]
@@ -456,150 +676,270 @@ if aba == ABAS[2]:
             integridade["metodo"] == "SMOTENC", "frac_binarias_invalidas"
         ].iloc[0]
 
-        s1, s2, s3 = st.columns(3)
-        s1.metric("ROC-AUC (scale_pos_weight)", f"{roc_base:.3f}")
-        s2.metric("Inválidos — SMOTE", f"{frac_inv_smote * 100:.1f}%")
-        s3.metric("Inválidos — SMOTENC", f"{frac_inv_smotenc * 100:.1f}%")
-
-        st.caption(
-            "17 das 20 features são categóricas (13 binárias + 4 ordinais). O "
-            "SMOTE interpola e gera valores fracionários inválidos em binárias; "
-            "o SMOTENC usa a moda e mantém 0/1. Como o XGBoost já pondera a "
-            "classe com `scale_pos_weight`, o oversampling não traz ganho — mas "
-            "se for usado, deve ser SMOTENC."
+        blocos.append(
+            dbc.Row(
+                [
+                    dbc.Col(_card("ROC-AUC (scale_pos_weight)", f"{roc_base:.3f}")),
+                    dbc.Col(_card("Inválidos — SMOTE", f"{frac_inv_smote * 100:.1f}%")),
+                    dbc.Col(_card("Inválidos — SMOTENC", f"{frac_inv_smotenc * 100:.1f}%")),
+                ],
+                className="mb-3",
+            )
+        )
+        blocos.append(
+            _caption(
+                "17 das 20 features são categóricas (13 binárias + 4 ordinais). O "
+                "SMOTE interpola e gera valores fracionários inválidos em binárias; "
+                "o SMOTENC usa a moda e mantém 0/1. Como o XGBoost já pondera a "
+                "classe com `scale_pos_weight`, o oversampling não traz ganho — mas "
+                "se for usado, deve ser SMOTENC."
+            )
         )
 
-        sm_col1, sm_col2 = st.columns(2)
-        with sm_col1:
-            st.plotly_chart(fig_smote_integridade(integridade), use_container_width=True)
-        with sm_col2:
-            st.plotly_chart(fig_smote_comparacao(resultados), use_container_width=True)
-
-# ==============================================================================
-# ABA 4: SEGMENTAÇÃO POR CLUSTERS
-# ==============================================================================
-if aba == ABAS[3]:
-    st.header("Segmentação de Perfis (K-Prototypes)")
-
-    resultados = load_cluster_resultados()
-    if resultados is None:
-        st.info(
-            "Resultados do clustering não encontrados em `data/resultados_cluster/`. "
-            "Execute o script `src/clustering_comparacao.py` para gerar os dados desta aba."
-        )
-    else:
-        dfc = resultados["dados"]
-        resumo = resultados["resumo"]
-        metricas = resultados["metricas"]
-        comparacao = resultados["comparacao"]
-
-        # k final = nº de clusters efetivamente usados (não o da silhueta)
-        k_final = int(resumo["Cluster"].nunique())
-        sil_k = metricas.loc[metricas["k"] == k_final, "silhueta"]
-        sil_k = float(sil_k.iloc[0]) if len(sil_k) else float("nan")
-
-        k_col1, k_col2, k_col3, k_col4 = st.columns(4)
-        k_col1.metric("Clusters (k)", k_final)
-        k_col2.metric("Registros Segmentados", f"{len(dfc):,}")
-        k_col3.metric("Silhueta do k Escolhido", f"{sil_k:.3f}")
-        k_col4.metric(
-            "Lift do Cluster de Maior Risco", f"{resumo['lift_dcv'].max():.2f}x"
+        blocos.append(
+            _two_cols(
+                _graph(fig_smote_integridade(integridade)),
+                _graph(fig_smote_comparacao(resultados, prev_base=df["HeartDiseaseorAttack"].mean())),
+            )
         )
 
-        st.markdown("---")
+    return blocos
 
-        s_col1, s_col2 = st.columns(2)
-        with s_col1:
-            st.subheader("Tamanho dos Clusters")
-            st.plotly_chart(fig_cluster_distribuicao(dfc), use_container_width=True)
-
-        with s_col2:
-            st.subheader("Prevalência de DCV por Cluster")
-            st.plotly_chart(fig_cluster_prevalencia(dfc), use_container_width=True)
-
-        st.subheader("Contínuas por Cluster")
-        st.plotly_chart(fig_cluster_boxplots(dfc), use_container_width=True)
-
-        cl_col1, cl_col2 = st.columns(2)
-        with cl_col1:
-            st.subheader("Composição Clínica por Cluster")
-            st.plotly_chart(
-                fig_cluster_composicao_clinica(dfc), use_container_width=True
-            )
-
-        with cl_col2:
-            st.subheader("Perfil dos Clusters (Radar)")
-            st.plotly_chart(fig_cluster_radar(resumo), use_container_width=True)
-            st.caption(
-                "Idade média e GenHlth no radar permitem checar se o gradiente "
-                "de risco é real ou artefato de idade/percepção de saúde."
-            )
-
-        with st.expander("Método: escolha do k (cotovelo + silhueta)"):
-            st.plotly_chart(
-                fig_cluster_cotovelo(metricas, k_escolhido=k_final),
-                use_container_width=True,
-            )
-            st.caption(
-                "A silhueta (calculada sobre contínuas padronizadas + one-hot das "
-                "categóricas) favorece k=2, mas é ruidosa em dados mistos. O k final "
-                f"(k={k_final}) foi escolhido pelo **gradiente de risco** + "
-                "interpretabilidade — ver gráfico abaixo."
-            )
-            if comparacao is not None:
-                st.plotly_chart(
-                    fig_cluster_gradiente(comparacao, k_final),
-                    use_container_width=True,
-                )
-                st.markdown("**Comparação de estratégias (subamostra de 20 mil):**")
-                st.dataframe(
-                    comparacao.round(3),
-                    use_container_width=True,
-                )
-                st.caption(
-                    "O HDBSCAN produz muitos clusters pequenos + ~22-26% de ruído "
-                    "(não responde 'quais perfis existem?'); o GMM assume "
-                    "gaussianidade violada pelas binárias. O K-Prototypes segue o "
-                    "mais adequado para a base mista."
-                )
 
 # ==============================================================================
-# ABA 5: SIMULADOR DE RISCO (MODELO SUPERVISIONADO)
+# Aba 4: Segmentação por Clusters
 # ==============================================================================
-if aba == ABAS[4]:
-    render_aba_simulador()
 
-    # --- Explicabilidade global (SHAP) --------------------------------------
-    st.markdown("---")
-    st.subheader("🔎 Explicabilidade Global (SHAP)")
+def tab_clusters():
+    blocos = [html.H4("Segmentação de Perfis (K-Prototypes)")]
 
-    shap_data = load_shap()
+    if cluster is None:
+        blocos.append(
+            _info(
+                "Resultados do clustering não encontrados em "
+                "`data/resultados_cluster/`. Execute o script "
+                "`src/clustering_comparacao.py` para gerar os dados desta aba."
+            )
+        )
+        return blocos
+
+    dfc = cluster["dados"]
+    resumo = cluster["resumo"]
+    metricas = cluster["metricas"]
+    comparacao = cluster["comparacao"]
+
+    k_final = int(resumo["Cluster"].nunique())
+    sil_k = metricas.loc[metricas["k"] == k_final, "silhueta"]
+    sil_k = float(sil_k.iloc[0]) if len(sil_k) else float("nan")
+
+    blocos.append(
+        dbc.Row(
+            [
+                dbc.Col(_card("Clusters (k)", k_final)),
+                dbc.Col(_card("Registros Segmentados", f"{len(dfc):,}")),
+                dbc.Col(_card("Silhueta do k Escolhido", f"{sil_k:.3f}")),
+                dbc.Col(_card("Lift do Cluster de Maior Risco", f"{resumo['lift_dcv'].max():.2f}x")),
+            ],
+            className="mb-3",
+        )
+    )
+
+    blocos.append(html.Hr())
+
+    blocos.append(
+        _two_cols(
+            [
+                _card_title("Tamanho dos Clusters"),
+                _graph(fig_cluster_distribuicao(dfc)),
+            ],
+            [
+                _card_title("Prevalência de DCV por Cluster"),
+                _graph(fig_cluster_prevalencia(dfc)),
+            ],
+        )
+    )
+
+    blocos.append(_card_title("Contínuas por Cluster"))
+    blocos.append(_graph(fig_cluster_boxplots(dfc)))
+
+    blocos.append(
+        _two_cols(
+            [
+                _card_title("Composição Clínica por Cluster"),
+                _graph(fig_cluster_composicao_clinica(dfc)),
+            ],
+            [
+                _card_title("Perfil dos Clusters (Radar)"),
+                _graph(fig_cluster_radar(resumo)),
+                _caption(
+                    "Idade média e GenHlth no radar permitem checar se o gradiente "
+                    "de risco é real ou artefato de idade/percepção de saúde."
+                ),
+            ],
+        )
+    )
+
+    # Expander: escolha do k
+    expander_conteudo = [
+        _graph(fig_cluster_cotovelo(metricas, k_escolhido=k_final)),
+        _caption(
+            "A silhueta (calculada sobre contínuas padronizadas + one-hot das "
+            "categóricas) favorece k=2, mas é ruidosa em dados mistos. O k final "
+            f"(k={k_final}) foi escolhido pelo **gradiente de risco** + "
+            "interpretabilidade — ver gráfico abaixo."
+        ),
+    ]
+    if comparacao is not None:
+        expander_conteudo.append(
+            _graph(fig_cluster_gradiente(comparacao, k_final))
+        )
+        expander_conteudo.append(html.P("**Comparação de estratégias (subamostra de 20 mil):**"))
+        expander_conteudo.append(
+            dash_table.DataTable(
+                data=comparacao.round(3).to_dict("records"),
+                columns=[{"name": c, "id": c} for c in comparacao.columns],
+                style_table={"overflowX": "auto"},
+                style_cell={
+                    "textAlign": "left",
+                    "padding": "4px 8px",
+                    "fontSize": "13px",
+                    "backgroundColor": "#262730",
+                    "color": "#fafafa",
+                },
+                style_header={
+                    "fontWeight": "bold",
+                    "backgroundColor": "#33333d",
+                    "color": "#fafafa",
+                },
+            )
+        )
+        expander_conteudo.append(
+            _caption(
+                "O HDBSCAN produz muitos clusters pequenos + ~22-26% de ruído "
+                "(não responde 'quais perfis existem?'); o GMM assume "
+                "gaussianidade violada pelas binárias. O K-Prototypes segue o "
+                "mais adequado para a base mista."
+            )
+        )
+
+    blocos.append(
+        html.Details(
+            [html.Summary("Método: escolha do k (cotovelo + silhueta)"), *expander_conteudo]
+        )
+    )
+
+    return blocos
+
+
+# ==============================================================================
+# Aba 5: Simulador + Explicabilidade global (SHAP)
+# ==============================================================================
+
+def tab_simulador():
+    blocos = render_simulador_layout()
+
+    blocos.append(html.Hr())
+    blocos.append(html.H5("🔎 Explicabilidade Global (SHAP)"))
+
     if shap_data is None:
-        st.info(
-            "Resultados do SHAP global não encontrados em `data/modelo/`. "
-            "Execute o script `src/shap_explain_pisi3.py`."
+        blocos.append(
+            _info(
+                "Resultados do SHAP global não encontrados em `data/modelo/`. "
+                "Execute o script `src/shap_explain_pisi3.py`."
+            )
         )
     else:
         importancia = shap_data["importancia"]
         top_feature = importancia.iloc[0]
 
-        h1, h2, h3 = st.columns(3)
-        h1.metric("Feature mais influente", f"{top_feature['feature']}")
-        h2.metric("Média |SHAP|", f"{top_feature['shap_media_absoluta']:.3f}")
-        h3.metric("Registros analisados", f"{shap_data['shap'].shape[0]:,}")
-
-        st.caption(
-            "Contribuições SHAP (via `pred_contribs` nativo do XGBoost) sobre uma "
-            "amostra estratificada do teste. À direita do zero, a feature aumenta "
-            "o risco; à esquerda, reduz."
+        blocos.append(
+            dbc.Row(
+                [
+                    dbc.Col(_card("Feature mais influente", f"{top_feature['feature']}")),
+                    dbc.Col(_card("Média |SHAP|", f"{top_feature['shap_media_absoluta']:.3f}")),
+                    dbc.Col(_card("Registros analisados", f"{shap_data['shap'].shape[0]:,}")),
+                ],
+                className="mb-3",
+            )
+        )
+        blocos.append(
+            _caption(
+                "Contribuições SHAP (via `pred_contribs` nativo do XGBoost) sobre uma "
+                "amostra estratificada do teste. À direita do zero, a feature aumenta "
+                "o risco; à esquerda, reduz."
+            )
+        )
+        blocos.append(_graph(fig_shap_importancia(importancia)))
+        blocos.append(
+            _graph(
+                fig_shap_beeswarm(
+                    shap_data["shap"], shap_data["X"], shap_data["features"]
+                )
+            )
         )
 
-        st.plotly_chart(
-            fig_shap_importancia(importancia), use_container_width=True
-        )
-        st.plotly_chart(
-            fig_shap_beeswarm(
-                shap_data["shap"], shap_data["X"], shap_data["features"]
+    return blocos
+
+
+# ==============================================================================
+# App
+# ==============================================================================
+
+app = Dash(
+    __name__,
+    external_stylesheets=[dbc.themes.DARKLY],
+    title="HeartHealth — Dashboard de Triagem e Análise",
+    suppress_callback_exceptions=True,
+)
+
+header = dbc.Row(
+    dbc.Col(
+        [
+            html.H1("❤️ HeartHealth — Painel de Análise Exploratória e Triagem"),
+            html.P(
+                "Ferramenta de análise epidemiológica e suporte à triagem de risco "
+                "clínico cardiovascular.",
+                className="text-muted",
             ),
-            use_container_width=True,
-        )
+        ]
+    ),
+    className="mt-3 mb-2",
+)
+
+if df is None:
+    app.layout = dbc.Container(
+        [
+            header,
+            dbc.Alert(
+                f"Arquivo tratado não encontrado em {DATA_PATH}. Execute primeiro "
+                "o script 'src/data_prep.py'.",
+                color="danger",
+            ),
+        ],
+        fluid=True,
+    )
+else:
+    app.layout = dbc.Container(
+        [
+            header,
+            dbc.Tabs(
+                [
+                    dbc.Tab(tab_visao_geral(), label="📊 Visão Geral & Epidemiologia", tab_id="tab-visao"),
+                    dbc.Tab(tab_outliers(), label="🔍 Outliers & Qualidade dos Dados", tab_id="tab-outliers"),
+                    dbc.Tab(tab_clinicos(), label="🩺 Fatores Clínicos & Triagem", tab_id="tab-clinicos"),
+                    dbc.Tab(tab_clusters(), label="🧩 Segmentação por Clusters", tab_id="tab-clusters"),
+                    dbc.Tab(tab_simulador(), label="🧪 Simulador de Risco (Modelo)", tab_id="tab-simulador"),
+                ],
+                id="tabs",
+                active_tab="tab-visao",
+                className="mt-3",
+            ),
+        ],
+        fluid=True,
+    )
+
+register_simulador_callbacks(app)
+
+
+if __name__ == "__main__":
+    app.run(debug=True)
