@@ -346,8 +346,8 @@ def register_simulador_callbacks(app):
         )
 
         caption = html.P(
-            f"Threshold de triagem: {pred.threshold:.2f} "
-            f"(risco 'alto' a partir de {pred.threshold:.0%}; 'moderado' entre "
+            f"Threshold operacional: {pred.threshold:.2f} (equilíbrio recall ≈ "
+            f"precisão — 'alto' a partir de {pred.threshold:.0%}; 'moderado' entre "
             f"{pred.threshold / 2:.0%} e {pred.threshold:.0%}).",
             className="text-muted",
         )

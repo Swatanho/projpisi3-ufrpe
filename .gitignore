@@ -31,9 +31,13 @@ data/resultados_cluster/*
 !data/resultados_cluster/metricas_k.csv
 !data/resultados_cluster/metricas_comparacao.csv
  
+# GLOSH do HDBSCAN (escore continuo nao consumido pelo dashboard; fica no
+# relatorio). As demais saidas de src/hdbscan_analise_ruido.py sao versionadas.
+data/outliers/hdbscan_glosh.csv
+data/outliers/relatorio_hdbscan_ruido.md
+ 
 # Notas locais (nao versionar)
-docs/respostas-feedback-orientador.md
-docs/respostas-feedback-orientador.txt
+docs/
 
 # Artefatos do modelo supervisionado (gerados por src/train_model.py e pelos
 # scripts de análise). Ignora as saídas derivadas, mas versiona o que o
@@ -42,6 +46,7 @@ docs/respostas-feedback-orientador.txt
 data/modelo/*
 !data/modelo/dcv_modelo.pkl
 !data/modelo/metricas_modelo.json
+!data/modelo/curvas_teste.npz
 !data/modelo/auditoria_univariada.csv
 !data/modelo/ablacao_leakage.csv
 !data/modelo/sweep_threshold.csv

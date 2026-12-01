@@ -9,37 +9,68 @@ import plotly.express as px
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import numpy as np
+from sklearn.metrics import (
+    auc,
+    average_precision_score,
+    precision_recall_curve,
+    roc_curve,
+)
 
-# Paleta padrão do projeto
-COR_POSITIVA = "#2ec4b6"  # sem DCV / registro normal
-COR_NEGATIVA = "#e71d36"  # com DCV / anomalia
-COR_DESTAQUE = "#ff9f1c"  # atenção
+# Paleta de sinal (desfecho/anomalia — carrega "bom/ruim")
+COR_NORMAL = "#2ec4b6"   # sem DCV / inlier
+COR_RISCO = "#e71d36"    # com DCV / anomalia
+COR_DESTAQUE = "#ff9f1c"  # atenção/destaque
+
+# Paleta neutra (métricas, métodos, categorias — sem carga de bom/ruim)
+COR_NEUTRA_A = "#5b8def"  # azul
+COR_NEUTRA_B = "#b07ce8"  # roxo
+COR_NEUTRA_C = "#55b98c"  # verde
+
+
+def _rotulo_dcv(df: pd.DataFrame) -> pd.DataFrame:
+    """Copia o DataFrame e mapeia o desfecho 0/1 para rótulos legíveis."""
+    df_out = df.copy()
+    df_out["Desfecho"] = df_out["HeartDiseaseorAttack"].map(
+        {0: "Sem DCV", 1: "Com DCV"}
+    )
+    return df_out
 
 
 def fig_distribuicao_dcv(df: pd.DataFrame):
-    """Rosca com a proporção do desfecho (0 = sem DCV, 1 = com DCV)."""
+    """Rosca com a proporção do desfecho (Sem DCV vs. Com DCV)."""
+    dados = _rotulo_dcv(df)
     return px.pie(
-        df,
-        names="HeartDiseaseorAttack",
-        title="Proporção de Casos (0 = Sem DCV, 1 = Com DCV)",
-        color_discrete_sequence=[COR_POSITIVA, COR_NEGATIVA],
+        dados,
+        names="Desfecho",
+        title="Proporção de Casos de Doença Cardíaca",
+        color="Desfecho",
+        color_discrete_map={"Sem DCV": COR_NORMAL, "Com DCV": COR_RISCO},
         hole=0.4,
     )
 
 
 def fig_dcv_por_idade(df: pd.DataFrame):
-    """Barras agrupadas com o nº de pacientes por faixa etária e desfecho."""
+    """Barras 100% empilhadas: prevalência de DCV por faixa etária.
+
+    Usa proporção (em vez de contagem absoluta) para que a classe minoritária
+    (~10%) não fique invisível diante da majoritária.
+    """
     df_age = (
         df.groupby(["Age", "HeartDiseaseorAttack"]).size().reset_index(name="Contagem")
+    )
+    total = df_age.groupby("Age")["Contagem"].transform("sum")
+    df_age["Proporção (%)"] = df_age["Contagem"] / total * 100
+    df_age["Desfecho"] = df_age["HeartDiseaseorAttack"].map(
+        {0: "Sem DCV", 1: "Com DCV"}
     )
     return px.bar(
         df_age,
         x="Age",
-        y="Contagem",
-        color="HeartDiseaseorAttack",
-        barmode="group",
-        labels={"Age": "Faixa Etária (1 a 13)", "Contagem": "Nº de Pacientes"},
-        color_discrete_map={0: COR_POSITIVA, 1: COR_NEGATIVA},
+        y="Proporção (%)",
+        color="Desfecho",
+        barmode="stack",
+        labels={"Age": "Faixa Etária (1 a 13)", "Proporção (%)": "% da Faixa Etária"},
+        color_discrete_map={"Sem DCV": COR_NORMAL, "Com DCV": COR_RISCO},
     )
 
 
@@ -57,13 +88,15 @@ def fig_box_bmi(df: pd.DataFrame):
 def fig_outliers_iforest(df: pd.DataFrame, n_amostra: int = 5000, seed: int = 42):
     """Dispersão (IMC vs. dias de saúde física comprometida) destacando outliers do Isolation Forest."""
     amostra = df.sample(n_amostra, random_state=seed)  # amostragem para performance
+    amostra = amostra.sort_values("is_outlier")  # outliers por cima
     return px.scatter(
         amostra,
         x="BMI",
         y="PhysHlth",
         color="is_outlier",
+        opacity=0.6,
         title="Amostra de Detecção (IMC vs. Dias de Saúde Física Comprometida)",
-        color_discrete_map={False: COR_POSITIVA, True: COR_NEGATIVA},
+        color_discrete_map={False: COR_NORMAL, True: COR_RISCO},
         labels={"is_outlier": "É Outlier?"},
     )
 
@@ -90,13 +123,15 @@ def fig_outliers_scatter_comparacao(
     avaliada (`hdbscan_avaliado == True`).
     """
     amostra = _amostra_scatter(df, n_amostra, seed)
+    amostra = amostra.sort_values(coluna)  # sinalizados (True) por cima
     return px.scatter(
         amostra,
         x="BMI",
         y="PhysHlth",
         color=coluna,
+        opacity=0.6,
         title=titulo,
-        color_discrete_map={False: COR_POSITIVA, True: COR_NEGATIVA},
+        color_discrete_map={False: COR_NORMAL, True: COR_RISCO},
         labels={"PhysHlth": "Dias de Saúde Física Comprometida", coluna: "É Outlier?"},
     )
 
@@ -116,10 +151,10 @@ def fig_outliers_discordancia(df_subs: pd.DataFrame, n_amostra: int = 5000, seed
         default="Nenhum",
     )
     cores = {
-        "Ambos outlier": COR_NEGATIVA,
+        "Ambos outlier": COR_RISCO,
         "Só Isolation Forest": COR_DESTAQUE,
-        "Só HDBSCAN": "#5b8def",
-        "Nenhum": COR_POSITIVA,
+        "Só HDBSCAN": COR_NEUTRA_A,
+        "Nenhum": COR_NORMAL,
     }
     ordem = ["Nenhum", "Só HDBSCAN", "Só Isolation Forest", "Ambos outlier"]
     return px.scatter(
@@ -127,6 +162,7 @@ def fig_outliers_discordancia(df_subs: pd.DataFrame, n_amostra: int = 5000, seed
         x="BMI",
         y="PhysHlth",
         color="Categoria",
+        opacity=0.6,
         title="Concordância/Discordância entre Isolation Forest e HDBSCAN",
         color_discrete_map=cores,
         category_orders={"Categoria": ordem},
@@ -158,8 +194,8 @@ def fig_outliers_lift(df: pd.DataFrame):
         title="Lift de DCV nos Outliers (prevalência nos outliers ÷ base)",
         color="Método",
         color_discrete_map={
-            "Isolation Forest": COR_NEGATIVA,
-            "HDBSCAN (subamostra)": COR_DESTAQUE,
+            "Isolation Forest": COR_NEUTRA_A,
+            "HDBSCAN (subamostra)": COR_NEUTRA_B,
         },
     )
     fig.add_hline(
@@ -170,6 +206,84 @@ def fig_outliers_lift(df: pd.DataFrame):
     )
     fig.update_traces(texttemplate="%{text:.2f}x", textposition="outside")
     fig.update_layout(showlegend=False)
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# Análise do ruído do HDBSCAN — saídas de src/hdbscan_analise_ruido.py
+# ---------------------------------------------------------------------------
+
+
+def fig_hdbscan_caracterizacao(carac: pd.DataFrame):
+    """Razão (ruído/inlier) de cada feature — o que "empurra" um ponto ao ruído.
+
+    `carac` vem de `hdbscan_caracterizacao.csv` (colunas feature, tipo, razao).
+    Razão >1 = o ruído concentra o fator; <1 = dilui. As features contínuas
+    (MentHlth/PhysHlth) e clínicas (DiffWalk/Stroke) dominam a razão porque o
+    ruído é a "periferia" de baixa densidade: combinações raras de saúde ruim.
+    """
+    dados = carac.dropna(subset=["razao"]).sort_values("razao", ascending=True)
+    # Neutro (não é "bom/ruim"): >1 concentra o fator no ruído, <1 dilui.
+    cores = [COR_NEUTRA_B if r > 1 else COR_NEUTRA_A for r in dados["razao"]]
+    fig = go.Figure(
+        go.Bar(
+            x=dados["razao"], y=dados["feature"], orientation="h",
+            marker_color=cores, text=dados["razao"].round(2), textposition="outside",
+        )
+    )
+    fig.add_vline(
+        x=1.0, line_dash="dash", line_color="#666666",
+        annotation_text="razão = 1 (sem diferença)",
+    )
+    fig.update_layout(
+        title="O que o HDBSCAN marca como ruído (razão ruído/inlier por feature)",
+        xaxis_title="Razão média (ruído ÷ inlier) — >1 concentra o fator",
+        yaxis_title="Feature",
+        height=560,
+    )
+    return fig
+
+
+def fig_hdbscan_sweep(sweep: pd.DataFrame):
+    """Fração de ruído e lift por configuração de parâmetros do HDBSCAN.
+
+    `sweep` vem de `hdbscan_sweep.csv`. Mostra que `min_cluster_size` controla a
+    fração de ruído (menor = mais clusters, menos ruído), enquanto o lift do
+    ruído fica estável (~1.5-1.7x) — ou seja, ajustar parâmetros muda o
+    *tamanho* do ruído, não a sua associação clínica.
+    """
+    dados = sweep.copy()
+    dados["config"] = dados.apply(
+        lambda r: f"mcs={r['min_cluster_size']}, ms={r['min_samples']}, "
+                  f"{r['cluster_selection_method']}", axis=1
+    )
+    fig = make_subplots(specs=[[{"secondary_y": True}]])
+    fig.add_trace(
+        go.Bar(
+            x=dados["config"], y=dados["frac_ruido"], name="Fração de ruído",
+            marker_color=COR_DESTAQUE, text=(dados["frac_ruido"] * 100).round(1),
+            texttemplate="%{text}%",
+        ),
+        secondary_y=False,
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=dados["config"], y=dados["lift"], name="Lift de DCV no ruído",
+            mode="lines+markers", line={"color": COR_RISCO},
+        ),
+        secondary_y=True,
+    )
+    fig.add_hline(
+        y=1.0, line_dash="dash", line_color="#666666",
+        annotation_text="lift = 1", secondary_y=True,
+    )
+    fig.update_xaxes(title_text="Configuração", tickangle=-20)
+    fig.update_yaxes(title_text="Fração de ruído", secondary_y=False, range=[0, 1])
+    fig.update_yaxes(title_text="Lift de DCV", secondary_y=True)
+    fig.update_layout(
+        title="HDBSCAN — fração de ruído e lift por configuração (subamostra 50k)",
+        legend=dict(orientation="h", yanchor="bottom", y=1.02),
+    )
     return fig
 
 
@@ -186,20 +300,29 @@ def fig_prevalencia_comorbidade(df: pd.DataFrame):
         text_auto=".1f",
         title="Taxa de DCV (%) vs. Nº de Comorbidades Acumuladas",
         labels={"Comorbidity_Index": "Índice de Comorbidades (0 a 4)"},
-        color_discrete_sequence=[COR_NEGATIVA],
+        color_discrete_sequence=[COR_RISCO],
     )
 
 
 def fig_health_burden(df: pd.DataFrame):
-    """Histograma do índice de carga de saúde (física + mental) por desfecho."""
-    return px.histogram(
-        df,
+    """Histograma do índice de carga de saúde (física + mental) por desfecho.
+
+    `histnorm="percent"` normaliza cada classe para 100%, permitindo comparar as
+    distribuições apesar do desbalanceamento (~10% de casos).
+    """
+    dados = _rotulo_dcv(df)
+    fig = px.histogram(
+        dados,
         x="Health_Burden_Index",
-        color="HeartDiseaseorAttack",
+        color="Desfecho",
         barmode="overlay",
+        histnorm="percent",
         title="Distribuição do Comprometimento Físico + Mental (Dias no Mês)",
-        color_discrete_map={0: COR_POSITIVA, 1: COR_NEGATIVA},
+        color_discrete_map={"Sem DCV": COR_NORMAL, "Com DCV": COR_RISCO},
     )
+    fig.update_traces(opacity=0.6)
+    fig.update_yaxes(title_text="% (normalizado por classe)")
+    return fig
 
 
 # ---------------------------------------------------------------------------
@@ -241,7 +364,7 @@ def fig_cluster_prevalencia(dfc: pd.DataFrame):
         y="Prevalência (%)",
         text="Rotulo",
         title="Prevalência de DCV por Cluster (% e lift vs. base)",
-        color_discrete_sequence=[COR_NEGATIVA],
+        color_discrete_sequence=[COR_RISCO],
     )
     fig.add_hline(
         y=prev_base,
@@ -318,16 +441,19 @@ def fig_cluster_radar(resumo: pd.DataFrame):
 
     fig = go.Figure()
     for i, (_, linha) in enumerate(norm.iterrows()):
+        reais = perfis.iloc[i].tolist()  # valores reais p/ exibir no hover
         fig.add_trace(
             go.Scatterpolar(
                 r=list(linha) + [linha[labels[0]]],  # fecha o polígono
                 theta=labels + [labels[0]],
                 fill="toself",
                 name=f"Cluster {int(resumo['Cluster'].iloc[i])}",
+                customdata=reais + [reais[0]],
+                hovertemplate="%{theta}: %{customdata:.2f} (valor real)<extra></extra>",
             )
         )
     fig.update_layout(
-        title="Perfil dos Clusters (escalado 0-1 por eixo)",
+        title="Perfil dos Clusters (polígono escalado 0-1; valor real no hover)",
         polar={"radialaxis": {"range": [0, 1]}},
     )
     return fig
@@ -354,7 +480,7 @@ def fig_cluster_cotovelo(metricas: pd.DataFrame, k_escolhido=None):
             y=metricas["silhueta"],
             name="Silhueta",
             mode="lines+markers",
-            line={"color": COR_POSITIVA},
+            line={"color": COR_NORMAL},
         ),
         secondary_y=True,
     )
@@ -381,7 +507,7 @@ def fig_cluster_gradiente(comparacao: pd.DataFrame, k_final: int):
     fig.add_trace(
         go.Scatter(
             x=kp["k"], y=kp["spread"], name="Spread de risco",
-            mode="lines+markers", line={"color": COR_NEGATIVA},
+            mode="lines+markers", line={"color": COR_RISCO},
         ),
         secondary_y=False,
     )
@@ -420,7 +546,7 @@ def fig_fatores_risco(fatores: list):
             y=[d["rotulo"] for d in dados],
             orientation="h",
             marker_color=[
-                COR_NEGATIVA if d["contribuicao"] > 0 else COR_POSITIVA for d in dados
+                COR_RISCO if d["contribuicao"] > 0 else COR_NORMAL for d in dados
             ],
             text=[f"{d['contribuicao']:+.2f}" for d in dados],
             textposition="outside",
@@ -440,7 +566,7 @@ def fig_fatores_risco(fatores: list):
 # ---------------------------------------------------------------------------
 
 
-def fig_auditoria_sweep(sweep: pd.DataFrame):
+def fig_auditoria_sweep(sweep: pd.DataFrame, threshold=None, threshold_antigo=None):
     """Recall, precisão e F1 ao longo do threshold, com marcos de triagem e 0.5.
 
     Evidencia que o gap recall × precisão é um trade-off de threshold sobre
@@ -450,23 +576,27 @@ def fig_auditoria_sweep(sweep: pd.DataFrame):
     fig.add_trace(
         go.Scatter(
             x=sweep["threshold"], y=sweep["recall"], name="Recall",
-            mode="lines+markers", line={"color": COR_POSITIVA},
+            mode="lines+markers", line={"color": COR_NEUTRA_A},
         )
     )
     fig.add_trace(
         go.Scatter(
             x=sweep["threshold"], y=sweep["precisao"], name="Precisão",
-            mode="lines+markers", line={"color": COR_NEGATIVA},
+            mode="lines+markers", line={"color": COR_NEUTRA_B},
         )
     )
     fig.add_trace(
         go.Scatter(
             x=sweep["threshold"], y=sweep["f1"], name="F1",
-            mode="lines+markers", line={"color": COR_DESTAQUE, "dash": "dot"},
+            mode="lines+markers", line={"color": COR_NEUTRA_C, "dash": "dot"},
         )
     )
-    fig.add_vline(x=0.075, line_dash="dash", line_color="#666666",
-                  annotation_text="triagem (0.075)")
+    if threshold_antigo is not None:
+        fig.add_vline(x=threshold_antigo, line_dash="dash", line_color="#666666",
+                      annotation_text=f"triagem antiga ({threshold_antigo:.3f})")
+    if threshold is not None:
+        fig.add_vline(x=threshold, line_dash="dash", line_color=COR_DESTAQUE,
+                      annotation_text=f"equilíbrio ({threshold:.3f})")
     fig.add_vline(x=0.5, line_dash="dot", line_color="#999999",
                   annotation_text="0.5")
     fig.update_layout(
@@ -479,35 +609,53 @@ def fig_auditoria_sweep(sweep: pd.DataFrame):
     return fig
 
 
-def fig_auditoria_ablacao(ablacao: pd.DataFrame):
-    """ROC-AUC e PR-AUC por configuração (modelo completo vs. ablações)."""
-    dados = ablacao.copy().sort_values("roc_auc", ascending=False)
-    completo = dados["config"].str.startswith("completo")
-    cores = [COR_NEGATIVA if c else COR_POSITIVA for c in completo]
-    fig = go.Figure()
+def _fig_auc_barras(dados: pd.DataFrame, coluna_x: str, titulo: str,
+                    prev_base=None, xlabel: str = "Configuração") -> go.Figure:
+    """Barras agrupadas ROC-AUC (eixo esq.) e PR-AUC (eixo dir.) em eixos próprios.
+
+    O PR-AUC tem baseline = prevalência (~0.10) e o ROC-AUC baseline = 0.5;
+    plotá-los no MESMO eixo faz o PR parecer "pequeno" e esconde diferenças.
+    """
+    fig = make_subplots(specs=[[{"secondary_y": True}]])
     fig.add_trace(
         go.Bar(
-            x=dados["config"], y=dados["roc_auc"], name="ROC-AUC",
-            marker_color=cores, text=dados["roc_auc"].round(3),
+            x=dados[coluna_x], y=dados["roc_auc"], name="ROC-AUC",
+            marker_color=COR_NEUTRA_A, text=dados["roc_auc"].round(3),
             textposition="outside",
-        )
+        ),
+        secondary_y=False,
     )
     fig.add_trace(
         go.Bar(
-            x=dados["config"], y=dados["pr_auc"], name="PR-AUC",
-            marker_color=COR_DESTAQUE, text=dados["pr_auc"].round(3),
+            x=dados[coluna_x], y=dados["pr_auc"], name="PR-AUC",
+            marker_color=COR_NEUTRA_B, text=dados["pr_auc"].round(3),
             textposition="outside",
-        )
+        ),
+        secondary_y=True,
     )
+    fig.add_hline(y=0.5, line_dash="dot", line_color="#666666", secondary_y=False)
+    if prev_base is not None:
+        fig.add_hline(y=prev_base, line_dash="dot", line_color="#666666",
+                      secondary_y=True)
+    fig.update_yaxes(title_text="ROC-AUC", secondary_y=False)
+    fig.update_yaxes(title_text="PR-AUC", secondary_y=True)
     fig.update_layout(
-        title="Ablação: modelo completo vs. sem features suspeitas",
+        title=titulo,
         barmode="group",
-        xaxis_title="Configuração",
-        yaxis_title="AUC",
-        xaxis_tickangle=-20,
+        xaxis_title=xlabel,
+        xaxis_tickangle=-15,
         legend=dict(orientation="h", yanchor="bottom", y=1.02),
     )
     return fig
+
+
+def fig_auditoria_ablacao(ablacao: pd.DataFrame, prev_base=None):
+    """ROC-AUC e PR-AUC por configuração (modelo completo vs. ablações)."""
+    dados = ablacao.copy().sort_values("roc_auc", ascending=False)
+    return _fig_auc_barras(
+        dados, "config", "Ablação: modelo completo vs. sem features suspeitas",
+        prev_base=prev_base,
+    )
 
 
 def fig_auditoria_univariada(univ: pd.DataFrame, top: int = 12):
@@ -516,7 +664,7 @@ def fig_auditoria_univariada(univ: pd.DataFrame, top: int = 12):
     fig = go.Figure(
         go.Bar(
             x=dados["auc_discriminante"], y=dados["feature"], orientation="h",
-            marker_color=COR_NEGATIVA,
+            marker_color=COR_RISCO,
             text=dados["auc_discriminante"].round(3), textposition="outside",
         )
     )
@@ -544,13 +692,13 @@ def fig_reducao_scree(pca_explicada: pd.DataFrame):
     fig.add_trace(
         go.Bar(
             x=pca_explicada["componente"], y=pca_explicada["var_explicada"],
-            name="Variância explicada", marker_color=COR_POSITIVA,
+            name="Variância explicada", marker_color=COR_NORMAL,
         )
     )
     fig.add_trace(
         go.Scatter(
             x=pca_explicada["componente"], y=pca_explicada["var_acumulada"],
-            name="Acumulada", mode="lines+markers", line={"color": COR_NEGATIVA},
+            name="Acumulada", mode="lines+markers", line={"color": COR_RISCO},
         )
     )
     for pct in (0.80, 0.90, 0.95):
@@ -571,10 +719,10 @@ def fig_reducao_scree(pca_explicada: pd.DataFrame):
 def fig_reducao_projecao(proj: pd.DataFrame, x: str, y: str, color: str, titulo: str):
     """Scatter 2D de uma projeção (PCA ou UMAP) colorida por uma coluna."""
     if color == "HeartDiseaseorAttack":
-        mapa = {0: COR_POSITIVA, 1: COR_NEGATIVA}
+        mapa = {0: COR_NORMAL, 1: COR_RISCO}
         rotulo = "DCV"
     else:
-        mapa = {False: COR_POSITIVA, True: COR_NEGATIVA}
+        mapa = {False: COR_NORMAL, True: COR_RISCO}
         rotulo = "Ruído HDBSCAN"
     return px.scatter(
         proj, x=x, y=y, color=color, title=titulo,
@@ -582,32 +730,13 @@ def fig_reducao_projecao(proj: pd.DataFrame, x: str, y: str, color: str, titulo:
     )
 
 
-def fig_reducao_comparacao(comparacao: pd.DataFrame):
+def fig_reducao_comparacao(comparacao: pd.DataFrame, prev_base=None):
     """ROC-AUC e PR-AUC do modelo completo vs. componentes principais."""
-    fig = go.Figure()
-    fig.add_trace(
-        go.Bar(
-            x=comparacao["config"], y=comparacao["roc_auc"], name="ROC-AUC",
-            marker_color=COR_NEGATIVA, text=comparacao["roc_auc"].round(3),
-            textposition="outside",
-        )
+    return _fig_auc_barras(
+        comparacao, "config",
+        "Impacto da redução no modelo (20 features vs. PCA)",
+        prev_base=prev_base,
     )
-    fig.add_trace(
-        go.Bar(
-            x=comparacao["config"], y=comparacao["pr_auc"], name="PR-AUC",
-            marker_color=COR_DESTAQUE, text=comparacao["pr_auc"].round(3),
-            textposition="outside",
-        )
-    )
-    fig.update_layout(
-        title="Impacto da redução no modelo (20 features vs. PCA)",
-        barmode="group",
-        xaxis_title="Configuração",
-        yaxis_title="AUC",
-        xaxis_tickangle=-15,
-        legend=dict(orientation="h", yanchor="bottom", y=1.02),
-    )
-    return fig
 
 
 # ---------------------------------------------------------------------------
@@ -619,7 +748,7 @@ def fig_smote_integridade(integridade: pd.DataFrame):
     """% de células de features binárias que viraram valor fracionário inválido."""
     dados = integridade.copy()
     dados["pct_invalidas"] = dados["frac_binarias_invalidas"] * 100
-    cores = [COR_NEGATIVA if m == "SMOTE" else COR_POSITIVA for m in dados["metodo"]]
+    cores = [COR_NEUTRA_B if m == "SMOTE" else COR_NEUTRA_A for m in dados["metodo"]]
     fig = go.Figure(
         go.Bar(
             x=dados["metodo"], y=dados["pct_invalidas"],
@@ -636,35 +765,18 @@ def fig_smote_integridade(integridade: pd.DataFrame):
     return fig
 
 
-def fig_smote_comparacao(resultados: pd.DataFrame):
+def fig_smote_comparacao(resultados: pd.DataFrame, prev_base=None):
     """ROC-AUC e PR-AUC por estratégia de balanceamento (no teste)."""
     dados = resultados.copy()
     dados["rotulo"] = dados["estrategia"].replace(
         {"scale_pos_weight (sem oversampling)": "scale_pos_weight"}
     )
-    fig = go.Figure()
-    fig.add_trace(
-        go.Bar(
-            x=dados["rotulo"], y=dados["roc_auc"], name="ROC-AUC",
-            marker_color=COR_NEGATIVA, text=dados["roc_auc"].round(3),
-            textposition="outside",
-        )
+    return _fig_auc_barras(
+        dados, "rotulo",
+        "Métricas por estratégia de balanceamento (teste)",
+        prev_base=prev_base,
+        xlabel="Estratégia",
     )
-    fig.add_trace(
-        go.Bar(
-            x=dados["rotulo"], y=dados["pr_auc"], name="PR-AUC",
-            marker_color=COR_DESTAQUE, text=dados["pr_auc"].round(3),
-            textposition="outside",
-        )
-    )
-    fig.update_layout(
-        title="Métricas por estratégia de balanceamento (teste)",
-        barmode="group",
-        xaxis_title="Estratégia",
-        yaxis_title="AUC",
-        legend=dict(orientation="h", yanchor="bottom", y=1.02),
-    )
-    return fig
 
 
 # ---------------------------------------------------------------------------
@@ -678,7 +790,7 @@ def fig_shap_importancia(importancia: pd.DataFrame):
     fig = go.Figure(
         go.Bar(
             x=dados["shap_media_absoluta"], y=dados["feature"], orientation="h",
-            marker_color=COR_NEGATIVA,
+            marker_color=COR_RISCO,
             text=dados["shap_media_absoluta"].round(3), textposition="outside",
         )
     )
@@ -734,5 +846,149 @@ def fig_shap_beeswarm(shap_values, X, features, n_amostra: int = 800, seed: int 
         height=600,
         yaxis=dict(autorange="reversed"),
         coloraxis_colorbar=dict(title="valor"),
+    )
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# Curvas do modelo (ROC / PR / calibração) — saídas de src/train_model.py
+# (artefato data/modelo/curvas_teste.npz: y_test, prob_raw, prob_cal)
+# ---------------------------------------------------------------------------
+
+
+def fig_curva_roc(y_true, prob):
+    """Curva ROC do modelo no teste, com AUC e linha de referência aleatória."""
+    fpr, tpr, _ = roc_curve(y_true, prob)
+    roc_auc = auc(fpr, tpr)
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=fpr, y=tpr, mode="lines",
+            name=f"ROC (AUC = {roc_auc:.3f})", line={"color": COR_RISCO},
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=[0, 1], y=[0, 1], mode="lines",
+            name="Aleatório (AUC = 0.5)", line={"dash": "dash", "color": "#666666"},
+        )
+    )
+    fig.update_layout(
+        title="Curva ROC (teste)",
+        xaxis_title="Taxa de falsos positivos (FPR)",
+        yaxis_title="Taxa de verdadeiros positivos (Recall)",
+        xaxis=dict(range=[0, 1]), yaxis=dict(range=[0, 1]),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02),
+    )
+    return fig
+
+
+def fig_curva_pr(y_true, prob, prev_base=None):
+    """Curva Precisão-Recall, com AP e linha de baseline (prevalência)."""
+    precision, recall, _ = precision_recall_curve(y_true, prob)
+    ap = average_precision_score(y_true, prob)
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=recall, y=precision, mode="lines",
+            name=f"PR (AP = {ap:.3f})", line={"color": COR_RISCO},
+        )
+    )
+    if prev_base is not None:
+        fig.add_hline(
+            y=prev_base, line_dash="dash", line_color="#666666",
+            annotation_text=f"baseline (prevalência = {prev_base:.3f})",
+        )
+    fig.update_layout(
+        title="Curva Precisão-Recall (teste)",
+        xaxis_title="Recall",
+        yaxis_title="Precisão",
+        xaxis=dict(range=[0, 1]), yaxis=dict(range=[0, 1]),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02),
+    )
+    return fig
+
+
+def _reliability(y_true, prob, n_bins=10):
+    """Agrega em bins de probabilidade: (previsto médio, observado, contagem)."""
+    y = np.asarray(y_true).astype(float)
+    p = np.asarray(prob, dtype=float)
+    edges = np.linspace(0, 1, n_bins + 1)
+    ids = np.clip(np.digitize(p, edges, right=True), 1, n_bins)
+    prev_media, obs_media, contagens = [], [], []
+    for b in range(1, n_bins + 1):
+        mask = ids == b
+        if mask.sum() == 0:
+            continue
+        prev_media.append(float(p[mask].mean()))
+        obs_media.append(float(y[mask].mean()))
+        contagens.append(int(mask.sum()))
+    return prev_media, obs_media, contagens
+
+
+def fig_calibracao(y_true, prob, n_bins: int = 10):
+    """Reliability diagram: probabilidade média prevista × fração observada.
+
+    Confirma visualmente o efeito da recalibração isotônica (a diagonal é a
+    calibração perfeita).
+    """
+    prev_media, obs_media, contagens = _reliability(y_true, prob, n_bins)
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=prev_media, y=obs_media, mode="lines+markers",
+            name="Observado", line={"color": COR_RISCO},
+            customdata=contagens,
+            hovertemplate="previsto %{x:.3f} | observado %{y:.3f} (n=%{customdata})<extra></extra>",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=[0, 1], y=[0, 1], mode="lines",
+            name="Calibração perfeita", line={"dash": "dash", "color": "#666666"},
+        )
+    )
+    fig.update_layout(
+        title="Calibração (reliability diagram, teste)",
+        xaxis_title="Probabilidade média prevista",
+        yaxis_title="Fração observada de casos",
+        xaxis=dict(range=[0, 1]), yaxis=dict(range=[0, 1]),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02),
+    )
+    return fig
+
+
+# TODO(remover em breve): gráfico comparativo "antes × depois" da recalibração.
+def fig_calibracao_comparacao(y_true, prob_raw, prob_cal, n_bins: int = 10):
+    """Reliability diagram: probabilidade bruta vs. recalibrada, sobrepostas.
+
+    A linha "antes" (inflada pelo scale_pos_weight) desvia da diagonal; a
+    "depois" se aproxima dela — evidência visual da recalibração isotônica.
+    """
+    fig = go.Figure()
+    for nome, prob, cor in (
+        ("Antes (scale_pos_weight)", prob_raw, COR_NEUTRA_A),
+        ("Após recalibração", prob_cal, COR_RISCO),
+    ):
+        prev_media, obs_media, contagens = _reliability(y_true, prob, n_bins)
+        fig.add_trace(
+            go.Scatter(
+                x=prev_media, y=obs_media, mode="lines+markers",
+                name=nome, line={"color": cor}, customdata=contagens,
+                hovertemplate="previsto %{x:.3f} | observado %{y:.3f} (n=%{customdata})<extra></extra>",
+            )
+        )
+    fig.add_trace(
+        go.Scatter(
+            x=[0, 1], y=[0, 1], mode="lines",
+            name="Calibração perfeita", line={"dash": "dash", "color": "#666666"},
+        )
+    )
+    fig.update_layout(
+        title="Calibração — antes × depois da recalibração isotônica",
+        xaxis_title="Probabilidade média prevista",
+        yaxis_title="Fração observada de casos",
+        xaxis=dict(range=[0, 1]), yaxis=dict(range=[0, 1]),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02),
     )
     return fig

@@ -249,7 +249,7 @@ def _escrever_relatorio(df_tuning, df_cal, spw, melhor, melhor_roc_te, melhor_pr
         '## 3. Conclusão geral',
         '',
         '- **Não vale perseguir o gap via modelo**: o tuning confirma o teto '
-        '~0.83-0.84, e o gap é produto do desbalanceamento + threshold de triagem.',
+        '~0.83-0.84, e o gap é produto do desbalanceamento + do threshold escolhido.',
         '- **Vale recalibrar**: o risco exibido no app passa a ser honesto (a média '
         'volta a ~10%), o que é correto e defensável.',
         '',

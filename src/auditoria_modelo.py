@@ -118,7 +118,7 @@ def _calibrar_prob(modelo, X_val, y_val, X_alvo, feats):
     Corrige a probabilidade inflada pelo scale_pos_weight (mesma calibração
     usada no train_model.py), mantendo o ranking (ROC-AUC) inalterado. Sem
     isso, o sweep de threshold e as métricas @0.5 ficam numa escala
-    incomparável com o modelo operacional (threshold 0.075).
+    incomparável com o modelo operacional (threshold de equilíbrio 0.276).
     """
     prob_val = _predizer(modelo, X_val, feats)
     iso = IsotonicRegression(y_min=0.0, y_max=1.0, out_of_bounds='clip')
@@ -245,18 +245,20 @@ def _escrever_relatorio(df, univ, ablacao, sweep, spw, prev):
         '',
         sweep.round(3).to_markdown(index=False),
         '',
-        '### Por que recall ~0.87 e precisão ~0.22 na triagem?',
+        '### Por que o gap entre recall e precisão (e entre ROC-AUC e PR-AUC)?',
         '- Não é vazamento nem erro: com **prevalência de ~10%**, a precisão '
-        'máxima alcançável é baixa quando se força **recall alto**. O threshold '
-        'operacional de triagem (**0.075**, na escala calibrada) foi escolhido '
-        'como *maior recall sujeito a precisão >= 2x a prevalência* (~0.21).',
-        '- As probabilidades exibidas aqui são **calibradas (isotônica)**: a '
-        'média prevista volta a ~10% (= prevalência), sem alterar o ranking.',
-        '- Em 0.5 (calibrado), o modelo entrega recall ~0.08 com precisão '
-        '~0.55 — 0.5 agora significa ">50% de risco real", raro numa base de '
-        '10% de prevalência. As métricas adequadas ao desbalanceamento são '
-        '**ROC-AUC (~0.83)** e **PR-AUC (~0.36)**, independentes de threshold.',
-        '- Conclusão: o gap é esperado e explicável; não indica vazamento.',
+        'máxima alcançável é baixa quando se força **recall alto**. No threshold '
+        'antigo de triagem (**0.075**) o recall era ~0.87 mas a precisão ~0.22 '
+        '— o modelo marcava ~47% da base como "risco" (chutava demais).',
+        '- **Ajuste aplicado (v1.2.0):** o threshold foi movido para o ponto de '
+        '**equilíbrio recall ≈ precisão (~0.276)**, onde recall ~0.39 e precisão '
+        '~0.40 — postura seletiva (marca ~10% da base), trocando sensibilidade '
+        'por especificidade.',
+        '- **ROC-AUC (~0.83) e PR-AUC (~0.35) não mudam com o threshold**: são '
+        'independentes dele. O gap entre as duas é esperado em base '
+        'desbalanceada (baseline ROC-AUC = 0.5 vs. PR-AUC = prevalência = 0.103).',
+        '- Conclusão: o gap é esperado e explicável; o threshold de equilíbrio '
+        'corrige o "chute excessivo" sem alterar a discriminação do modelo.',
         '',
         '## 5. Referências',
         '- Métricas para dados desbalanceados: Davis & Goadrich (2006), '

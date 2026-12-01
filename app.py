@@ -21,6 +21,8 @@ from src.dashboard_comps import (
     fig_auditoria_sweep,
     fig_auditoria_univariada,
     fig_box_bmi,
+    fig_calibracao,
+    fig_calibracao_comparacao,
     fig_cluster_boxplots,
     fig_cluster_composicao_clinica,
     fig_cluster_cotovelo,
@@ -28,9 +30,13 @@ from src.dashboard_comps import (
     fig_cluster_gradiente,
     fig_cluster_prevalencia,
     fig_cluster_radar,
+    fig_curva_pr,
+    fig_curva_roc,
     fig_dcv_por_idade,
     fig_distribuicao_dcv,
     fig_health_burden,
+    fig_hdbscan_caracterizacao,
+    fig_hdbscan_sweep,
     fig_outliers_discordancia,
     fig_outliers_iforest,
     fig_outliers_lift,
@@ -93,6 +99,17 @@ def load_outlier_flags():
     return pd.read_parquet(flags_path)
 
 
+def load_hdbscan_ruido():
+    base = BASE_DIR / "data" / "outliers"
+    paths = {
+        "carac": base / "hdbscan_caracterizacao.csv",
+        "sweep": base / "hdbscan_sweep.csv",
+    }
+    if not all(p.exists() for p in paths.values()):
+        return None
+    return {chave: pd.read_csv(p) for chave, p in paths.items()}
+
+
 def load_auditoria():
     base = BASE_DIR / "data" / "modelo"
     paths = {
@@ -103,6 +120,17 @@ def load_auditoria():
     if not all(p.exists() for p in paths.values()):
         return None
     return {chave: pd.read_csv(p) for chave, p in paths.items()}
+
+
+def load_modelo_metricas():
+    """Métricas/teste do artefato (metricas_modelo.json), p/ threshold e KPIs."""
+    import json
+
+    caminho = BASE_DIR / "data" / "modelo" / "metricas_modelo.json"
+    if not caminho.exists():
+        return None
+    with open(caminho, encoding="utf-8") as f:
+        return json.load(f)
 
 
 def load_reducao():
@@ -156,14 +184,30 @@ def load_shap():
     }
 
 
+def load_curvas():
+    """Rótulos e probabilidades do teste (bruta + calibrada) p/ as curvas ROC/PR/cal."""
+    caminho = BASE_DIR / "data" / "modelo" / "curvas_teste.npz"
+    if not caminho.exists():
+        return None
+    dados = np.load(caminho)
+    return {
+        "y_test": dados["y_test"],
+        "prob_raw": dados["prob_raw"],
+        "prob_cal": dados["prob_cal"],
+    }
+
+
 # Carregamento no startup
 df = load_data()
 cluster = load_cluster_resultados()
 outlier_flags = load_outlier_flags()
+hdbscan_ruido = load_hdbscan_ruido()
 auditoria = load_auditoria()
+modelo_metricas = load_modelo_metricas()
 reducao = load_reducao()
 smote = load_smote()
 shap_data = load_shap()
+curvas = load_curvas()
 
 
 # ==============================================================================
@@ -297,7 +341,9 @@ def tab_visao_geral():
                 )
             )
 
-        blocos.append(_graph(fig_reducao_comparacao(comparacao)))
+        blocos.append(
+            _graph(fig_reducao_comparacao(comparacao, prev_base=df["HeartDiseaseorAttack"].mean()))
+        )
         blocos.append(
             _caption(
                 "A redução serve para visualização e entendimento da estrutura, não "
@@ -403,6 +449,76 @@ def tab_outliers():
         blocos.append(_graph(fig_outliers_discordancia(subs)))
         blocos.append(_graph(fig_outliers_lift(df_comp)))
 
+    # Análise do ruído do HDBSCAN (o que é marcado + ajuste de parâmetros)
+    blocos.append(html.Hr())
+    blocos.append(html.H5("O que o HDBSCAN identifica como ruído + ajuste de parâmetros"))
+
+    if hdbscan_ruido is None:
+        blocos.append(
+            _info(
+                "Resultados da análise do ruído do HDBSCAN não encontrados em "
+                "`data/outliers/`. Execute o script `src/hdbscan_analise_ruido.py` "
+                "para gerar esta seção."
+            )
+        )
+    else:
+        carac = hdbscan_ruido["carac"]
+        sweep = hdbscan_ruido["sweep"]
+
+        # Top features que empurram para o ruído (maior razão)
+        top = carac.dropna(subset=["razao"]).sort_values("razao", ascending=False)
+        n_ruido_pct = sweep.loc[
+            (sweep["min_cluster_size"] == 50)
+            & (sweep["min_samples"] == 5)
+            & (sweep["cluster_selection_method"] == "eom"),
+            "frac_ruido",
+        ]
+        frac_baseline = float(n_ruido_pct.iloc[0]) if len(n_ruido_pct) else float("nan")
+
+        blocos.append(
+            _caption(
+                "O rótulo -1 do HDBSCAN marca pontos em regiões de **baixa densidade** "
+                "no espaço das 20 features — combinações raras, não necessariamente "
+                "risco clínico. Por isso o lift (~1,6x) é menor que o do Isolation "
+                "Forest (2,85x)."
+            )
+        )
+        blocos.append(
+            dbc.Row(
+                [
+                    dbc.Col(
+                        _card(
+                            "Fração de ruído (config. atual)",
+                            f"{frac_baseline * 100:.1f}%",
+                        )
+                    ),
+                    dbc.Col(
+                        _card(
+                            "Feature que mais empurra ao ruído",
+                            f"{top.iloc[0]['feature']}",
+                        )
+                    ),
+                    dbc.Col(
+                        _card(
+                            "Razão dessa feature (ruído/inlier)",
+                            f"{top.iloc[0]['razao']:.1f}x",
+                        )
+                    ),
+                ],
+                className="mb-3",
+            )
+        )
+        blocos.append(_graph(fig_hdbscan_caracterizacao(carac)))
+        blocos.append(_graph(fig_hdbscan_sweep(sweep)))
+        blocos.append(
+            _caption(
+                "Ajustar `min_cluster_size` muda o **tamanho** do ruído (menor = mais "
+                "clusters, menos ruído), mas o lift fica estável — o ruído continua "
+                "sendo 'periferia de baixa densidade', não risco concentrado. O "
+                "HDBSCAN segue como verificação complementar ao Isolation Forest."
+            )
+        )
+
     return blocos
 
 
@@ -428,7 +544,7 @@ def tab_clinicos():
 
     # Auditoria do modelo
     blocos.append(html.Hr())
-    blocos.append(html.H5("Auditoria do Modelo de Triagem (vazamento, balanceamento, threshold)"))
+    blocos.append(html.H5("Auditoria do Modelo (vazamento, balanceamento, threshold)"))
 
     if auditoria is None:
         blocos.append(
@@ -448,38 +564,92 @@ def tab_clinicos():
         ].iloc[0]
         t_050 = sweep.loc[(sweep["threshold"] - 0.5).abs().idxmin()]
 
+        # Ponto de operação atual (threshold de equilíbrio ~0.276), lido do
+        # artefato; fallback para @0.5 se o json não estiver disponível.
+        if modelo_metricas is not None:
+            teste = modelo_metricas.get("xgb_teste", {})
+            thr = modelo_metricas.get("threshold", 0.276)
+            thr_antigo = modelo_metricas.get("threshold_antigo", 0.075)
+            rec_atual = teste.get("recall", t_050["recall"])
+            pre_atual = teste.get("precisao", t_050["precisao"])
+            roc_atual = teste.get("roc_auc", roc_completo)
+            pr_atual = teste.get("pr_auc", None)
+        else:
+            thr = 0.276
+            thr_antigo = 0.075
+            rec_atual = t_050["recall"]
+            pre_atual = t_050["precisao"]
+            roc_atual = roc_completo
+            pr_atual = None
+
         blocos.append(
             dbc.Row(
                 [
-                    dbc.Col(_card("ROC-AUC (teste)", f"{roc_completo:.3f}")),
-                    dbc.Col(_card("Recall @0.5", f"{t_050['recall']:.2f}")),
-                    dbc.Col(_card("Precisão @0.5", f"{t_050['precisao']:.2f}")),
-                    dbc.Col(
-                        _card(
-                            "Feature mais discriminante",
-                            f"{top_univ['feature']} ({top_univ['auc_discriminante']:.2f})",
-                        )
-                    ),
+                    dbc.Col(_card("ROC-AUC (teste)", f"{roc_atual:.3f}")),
+                    dbc.Col(_card("PR-AUC (teste)", f"{pr_atual:.3f}" if pr_atual is not None else "—")),
+                    dbc.Col(_card(f"Recall @ {thr:.3f}", f"{rec_atual:.2f}")),
+                    dbc.Col(_card(f"Precisão @ {thr:.3f}", f"{pre_atual:.2f}")),
                 ],
                 className="mb-3",
             )
         )
+
         blocos.append(
             _caption(
                 "Nenhuma feature isolada atinge o limiar de vazamento (AUC 0.85); "
                 "a ablação mostra que o modelo não depende indevidamente de uma "
-                "variável só; e o gap recall × precisão decorre do desbalanceamento "
-                "(~10%) + threshold de triagem sensível."
+                f"variável só. O threshold operacional foi movido de {thr_antigo:.3f} "
+                "(triagem sensível, marcando quase metade da base) para "
+                f"~{thr:.3f} (equilíbrio recall ≈ precisão: {rec_atual:.2f}/"
+                f"{pre_atual:.2f}, marcando ~10%) — o modelo deixa de 'chutar' "
+                "quase metade da base como risco."
             )
         )
 
         blocos.append(
             _two_cols(
-                _graph(fig_auditoria_sweep(sweep)),
+                _graph(fig_auditoria_sweep(sweep, threshold=thr, threshold_antigo=thr_antigo)),
                 _graph(fig_auditoria_univariada(univ)),
             )
         )
-        blocos.append(_graph(fig_auditoria_ablacao(ablacao)))
+        blocos.append(
+            _graph(fig_auditoria_ablacao(ablacao, prev_base=df["HeartDiseaseorAttack"].mean()))
+        )
+
+        # Curvas ROC / PR / calibração (artefato data/modelo/curvas_teste.npz)
+        blocos.append(html.H5("Curvas do Modelo (ROC, PR e Calibração)"))
+        if curvas is None:
+            blocos.append(
+                _info(
+                    "Curvas não encontradas em `data/modelo/curvas_teste.npz`. "
+                    "Execute novamente `src/train_model.py` (versão >= 1.2.0) para "
+                    "persistir as probabilidades do teste e gerar esta seção."
+                )
+            )
+        else:
+            prev_base = df["HeartDiseaseorAttack"].mean()
+            blocos.append(
+                _two_cols(
+                    _graph(fig_curva_roc(curvas["y_test"], curvas["prob_cal"])),
+                    _graph(fig_curva_pr(curvas["y_test"], curvas["prob_cal"], prev_base=prev_base)),
+                )
+            )
+            blocos.append(_graph(fig_calibracao(curvas["y_test"], curvas["prob_cal"])))
+            # TODO(remover em breve): comparação antes × depois da recalibração.
+            blocos.append(
+                _graph(
+                    fig_calibracao_comparacao(
+                        curvas["y_test"], curvas["prob_raw"], curvas["prob_cal"]
+                    )
+                )
+            )
+            blocos.append(
+                _caption(
+                    "As curvas usam a probabilidade CALIBRADA (pós-recalibração "
+                    "isotônica). O reliability diagram mostra a diagonal (calibração "
+                    "perfeita) — quanto mais próximo dela, mais fiel é o '% de risco'."
+                )
+            )
 
     # SMOTE × SMOTENC
     blocos.append(html.Hr())
@@ -529,7 +699,7 @@ def tab_clinicos():
         blocos.append(
             _two_cols(
                 _graph(fig_smote_integridade(integridade)),
-                _graph(fig_smote_comparacao(resultados)),
+                _graph(fig_smote_comparacao(resultados, prev_base=df["HeartDiseaseorAttack"].mean())),
             )
         )
 
