@@ -818,34 +818,148 @@ def fig_shap_beeswarm(shap_values, X, features, n_amostra: int = 800, seed: int 
         X = X[idx]
 
     n, m = shap_values.shape
-    # normaliza cada feature para colorir (0 = baixo, 1 = alto)
-    xmin, xmax = X.min(axis=0), X.max(axis=0)
-    Xn = (X - xmin) / (xmax - xmin + 1e-9)
+    xs, ys, colors, texts = [], [], [], []
+    n_bins = 40
+    max_jitter = 0.36
 
-    linhas = []
     for j in range(m):
-        yj = j + rs.uniform(-0.35, 0.35, n)  # jitter vertical
-        for i in range(n):
-            linhas.append({
-                "feature": features[j],
-                "shap": float(shap_values[i, j]),
-                "valor_norm": float(Xn[i, j]),
-            })
-    df = pd.DataFrame(linhas)
-    fig = px.scatter(
-        df, x="shap", y="feature", color="valor_norm",
-        color_continuous_scale="RdBu_r",
-        labels={
-            "shap": "Valor SHAP (impacto no logito)",
-            "valor_norm": "Valor da feature (baixo → alto)",
-        },
+        sv_j = shap_values[:, j]
+        x_j = X[:, j]
+
+        p5, p95 = np.percentile(x_j, [5, 95])
+        if p95 > p5:
+            x_norm = np.clip((x_j - p5) / (p95 - p5), 0.0, 1.0)
+        else:
+            xmin, xmax = x_j.min(), x_j.max()
+            x_norm = (x_j - xmin) / (xmax - xmin + 1e-9)
+
+        counts, edges = np.histogram(sv_j, bins=n_bins)
+        bin_idx = np.clip(np.digitize(sv_j, edges[:-1]) - 1, 0, n_bins - 1)
+        max_count = max(counts.max(), 1)
+        local_spread = (counts[bin_idx] / max_count) * max_jitter
+        yj = j + rs.uniform(-1.0, 1.0, size=n) * local_spread
+
+        xs.append(sv_j)
+        ys.append(yj)
+        colors.append(x_norm)
+        texts.extend(
+            f"<b>{features[j]}</b><br>"
+            f"Valor da feature: {x_j[i]:.2g}<br>"
+            f"SHAP: {sv_j[i]:+.4f}"
+            for i in range(n)
+        )
+
+    fig = go.Figure(
+        go.Scattergl(
+            x=np.concatenate(xs),
+            y=np.concatenate(ys),
+            mode="markers",
+            marker=dict(
+                size=5,
+                opacity=0.72,
+                color=np.concatenate(colors),
+                colorscale="RdBu_r",
+                cmin=0.0,
+                cmax=1.0,
+                colorbar=dict(
+                    title="Valor da<br>feature",
+                    tickvals=[0, 1],
+                    ticktext=["Baixo", "Alto"],
+                ),
+            ),
+            text=texts,
+            hovertemplate="%{text}<extra></extra>",
+        )
     )
-    fig.add_vline(x=0, line_width=1, line_color="#999999")
+    fig.add_vline(x=0, line_width=1.2, line_color="#666666", line_dash="dash")
     fig.update_layout(
         title="Beeswarm SHAP (cada ponto = um paciente; cor = valor da feature)",
-        height=600,
-        yaxis=dict(autorange="reversed"),
-        coloraxis_colorbar=dict(title="valor"),
+        xaxis_title="Valor SHAP (impacto no logito)",
+        yaxis=dict(
+            tickmode="array",
+            tickvals=list(range(m)),
+            ticktext=list(features),
+            autorange="reversed",
+            showgrid=True,
+            gridcolor="rgba(0,0,0,0.06)",
+        ),
+        height=max(550, m * 30),
+        margin=dict(l=140, r=40, t=60, b=50),
+    )
+    return fig
+
+
+def fig_shap_force(
+    base_value: float,
+    fatores: list[dict],
+    probabilidade: float | None = None,
+    max_rotulos: int = 6,
+):
+    """Force plot SHAP individual em escala de logito."""
+    soma_shap = sum(f["contribuicao"] for f in fatores)
+    fx = base_value + soma_shap
+
+    pos = sorted(
+        [f for f in fatores if f["contribuicao"] > 0],
+        key=lambda f: f["contribuicao"],
+        reverse=True,
+    )
+    neg = sorted(
+        [f for f in fatores if f["contribuicao"] < 0],
+        key=lambda f: abs(f["contribuicao"]),
+        reverse=True,
+    )
+
+    fig = go.Figure()
+    cursor_esq = fx
+    for i, f in enumerate(pos):
+        val = f["contribuicao"]
+        inicio = cursor_esq - val
+        rotulo = f"{f['feature']}={f['valor']:g}" if i < max_rotulos // 2 else ""
+        fig.add_trace(go.Bar(
+            y=["Predição"], x=[val], base=[inicio], orientation="h",
+            marker=dict(color="#E74C3C", line=dict(color="white", width=1)),
+            text=[rotulo], textposition="inside", insidetextanchor="middle",
+            textfont=dict(color="white", size=11),
+            hovertemplate=f"<b>{f['feature']} = {f['valor']:g}</b><br>Impacto SHAP: {val:+.4f} (aumenta risco)<extra></extra>",
+            showlegend=False,
+        ))
+        cursor_esq = inicio
+
+    cursor_dir = fx
+    for i, f in enumerate(neg):
+        val = abs(f["contribuicao"])
+        rotulo = f"{f['feature']}={f['valor']:g}" if i < max_rotulos // 2 else ""
+        fig.add_trace(go.Bar(
+            y=["Predição"], x=[val], base=[cursor_dir], orientation="h",
+            marker=dict(color="#2E86C1", line=dict(color="white", width=1)),
+            text=[rotulo], textposition="inside", insidetextanchor="middle",
+            textfont=dict(color="white", size=11),
+            hovertemplate=f"<b>{f['feature']} = {f['valor']:g}</b><br>Impacto SHAP: {-val:+.4f} (reduz risco)<extra></extra>",
+            showlegend=False,
+        ))
+        cursor_dir += val
+
+    fig.add_vline(
+        x=base_value, line_width=1.5, line_dash="dot", line_color="#7F8C8D",
+        annotation_text=f"base value = {base_value:.2f}",
+        annotation_position="bottom",
+        annotation_font=dict(color="#555555", size=11),
+    )
+    texto_fx = (
+        f"f(x) = {fx:.2f} (prob: {probabilidade:.1%})"
+        if probabilidade is not None else f"f(x) = {fx:.2f}"
+    )
+    fig.add_vline(
+        x=fx, line_width=2.5, line_color="#1B2631",
+        annotation_text=texto_fx, annotation_position="top",
+        annotation_font=dict(color="#1B2631", size=12),
+    )
+    fig.update_layout(
+        title="Force Plot SHAP — Decomposição da Predição Individual (logito)",
+        xaxis_title="Valor em logito (vermelho = empurra risco ↑ | azul = empurra risco ↓)",
+        yaxis=dict(visible=False), barmode="overlay", height=230,
+        margin=dict(l=30, r=30, t=70, b=60), plot_bgcolor="rgba(0,0,0,0)",
     )
     return fig
 

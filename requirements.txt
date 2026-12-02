@@ -1,6 +1,6 @@
 pandas
 numpy
-scikit-learn
+scikit-learn==1.9.1
 pyarrow
 dash
 dash-bootstrap-components
@@ -14,4 +14,4 @@ umap-learn
 xgboost 
 joblib 
 imbalanced-learn
-tabulate 
+tabulate

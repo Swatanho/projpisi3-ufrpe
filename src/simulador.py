@@ -13,7 +13,7 @@ modelo em tempo real sobre o perfil montado.
 import dash_bootstrap_components as dbc
 from dash import dcc, html, Input, Output, State
 
-from src.dashboard_comps import fig_fatores_risco
+from src.dashboard_comps import fig_fatores_risco, fig_shap_force
 from src.predictor import PacienteInvalido, PredictorDCV
 
 # Perfis de exemplo (mesmos valores usados nos smoke tests do modelo)
@@ -346,10 +346,19 @@ def register_simulador_callbacks(app):
         )
 
         caption = html.P(
-            f"Threshold operacional: {pred.threshold:.2f} (equilíbrio recall ≈ "
-            f"precisão — 'alto' a partir de {pred.threshold:.0%}; 'moderado' entre "
+            f"Threshold de triagem: {pred.threshold:.2f} "
+            f"(risco 'alto' a partir de {pred.threshold:.0%}; 'moderado' entre "
             f"{pred.threshold / 2:.0%} e {pred.threshold:.0%}).",
             className="text-muted",
+        )
+
+        figura_force = dcc.Graph(
+            figure=fig_shap_force(
+                base_value=resultado["base_value"],
+                fatores=resultado["fatores_todos"],
+                probabilidade=prob,
+            ),
+            config={"displayModeBar": False},
         )
 
         figura = dcc.Graph(
@@ -357,7 +366,7 @@ def register_simulador_callbacks(app):
             config={"displayModeBar": False},
         )
 
-        return [card_metricas, barra, caption, html.Hr(), figura]
+        return [card_metricas, barra, caption, html.Hr(), figura_force, figura]
 
 
 def register(app):
