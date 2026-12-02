@@ -15,7 +15,7 @@ O dicionario do paciente deve conter EXATAMENTE as 20 features do
 contrato (a lista oficial fica disponivel em pred.features).  
  
 Classificacao em faixas heuristicas (o app pode rotular como quiser):  
-- 'alto'    : probabilidade no threshold operacional ou acima dele;  
+- 'alto'    : probabilidade no threshold de triagem ou acima dele;  
 - 'moderado': probabilidade na metade do threshold ou acima dela;  
 - 'baixo'   : abaixo disso.  
 '''  
@@ -141,7 +141,9 @@ class PredictorDCV:
             'probabilidade': prob,  
             'classificacao': self._classificar(prob),  
             'threshold': self.threshold,  
+            'base_value': float(contribs[-1]),  
             'fatores_principais': fatores[:5],  
+            'fatores_todos': fatores,  
             'versao': self.versao,  
         }  
  
@@ -155,4 +157,4 @@ class PredictorDCV:
                 'classificacao': [self._classificar(p) for p in prob],  
             },  
             index=dados.index,  
-        ) 
+        )
